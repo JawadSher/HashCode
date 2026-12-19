@@ -534,6 +534,17 @@ class AgentModeGraphTests(unittest.TestCase):
         with patch("coding_agent.cli.AGENT_MODE", "not-valid"):
             self.assertEqual(create_initial_state()["agent_mode"], BUILD)
 
+    def test_user_mode_override_wins_over_configured_mode(self) -> None:
+        from coding_agent.ui import prompts
+
+        old_mode = prompts.get_mode()
+        old_override = prompts.has_mode_override()
+        self.addCleanup(lambda: prompts.set_mode(old_mode, override=old_override))
+
+        prompts.set_mode(EXPLORE)
+        with patch("coding_agent.cli.AGENT_MODE", "review"):
+            self.assertEqual(create_initial_state()["agent_mode"], EXPLORE)
+
     def test_user_input_skips_approval_prompt_in_non_build_modes(self) -> None:
         for mode in (PLAN, EXPLORE, REVIEW):
             state = AgentState(agent_mode=mode)

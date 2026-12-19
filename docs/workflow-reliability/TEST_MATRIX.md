@@ -1,10 +1,78 @@
 # Test Matrix
 
-Last updated: 2026-12-19 (after T-007)
+Last updated: 2026-12-19 (validation pass post T-007)
+
+## Validation pass (post T-007, 2026-12-19)
+
+### Full suite (latest)
+
+Command:
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+Result: **Ran 391 tests in 85.532s - OK (skipped=2)**, exit 0.
+All previously failing `tests/test_ui.py` tests now pass after F-012, and the
+mode-order leakage (F-013) and multi-subtask journal loss (F-014) are covered
+by regression tests.
+
+### Targeted validation suite (latest)
+
+Command:
+
+```bash
+uv run python -m unittest tests.test_ui tests.test_cli_loop tests.test_agent_modes tests.test_task_state_reset tests.test_observability tests.test_event_logging tests.test_llm_retries tests.test_runtime tests.test_file_safety tests.test_permission_engine tests.test_agent_loop tests.test_conversation_routing tests.test_architecture -v
+```
+
+Result: **Ran 179 tests in 15.043s - OK (skipped=2)**, exit 0.
+
+### Validation regression coverage
+
+| Finding | Regression test(s) | Result |
+|---|---|---|
+| F-012 | `tests/test_ui.py` composer width cap/ratio (`width == 100`, `width == 22`), rail/gutter layout, startup hint | Pass |
+| F-013 | `tests/test_cli_loop.py::CliLoopTests::test_main_startup_mode_does_not_leak_user_override`, `tests/test_agent_modes.py::AgentModeGraphTests::test_user_mode_override_wins_over_configured_mode` | Pass |
+| F-014 | `tests/test_task_state_reset.py::MultiTaskGraphTests::test_subtasks_share_session_journal_and_combined_report` | Pass |
+
+### Real-world scenario validation (isolated temp projects, scripted fake LLMs)
+
+| Scenario | Actual result | Status |
+|---|---|---|
+| A - Multiple bug fixes | All three `calc.py` bugs fixed (`add` adds, `sub` subtracts, `mul` multiplies), validation passed, tests executed/passed, final report completed with tests, no `response.md`; 3 tool requests, 0 chat calls | Pass |
+| B - No-change explanation | Explanation retained (`agent_loop_outcome=completed`, validation pending), proposal/apply outcomes pending, no proposed changes or approval prompt, no file changes, no `response.md`; 2 tool requests, 0 chat calls | Pass |
+| C - Multiple independent tasks | Three subtasks create `alpha.py`, `beta.py`, `gamma.py`; 6 tool requests, 0 chat calls, no stale target/state between tasks, pending tasks empty; after F-014 fix session `change_summary` and `final_report` event include all three entries, output lists all three, rollback removes all created files; run marker count 1 | Pass (after F-014) |
+| D - Interruption/recovery | Partial apply failure rolled back created file and reported `apply_outcome=failed`; already-applied reproposal returned `operation_status=already_applied` without repeating; interrupted before validation resumed same thread with 2 total tool requests and passed validation without LLM re-execution; retry limit reached `validation_status=failed` / `execution_status=validation_failed` with no false completion | Pass (in-memory checkpointer; cross-process resume remains roadmap) |
+| E - Repeated tool calls | Repeated unchanged read bounded at `max_repeated_calls=2`, stopped with `doom_loop` after 2 tool executions; modified file between reads returned refreshed `VALUE = 99`; sufficient-evidence answer stopped after 2 steps/1 read | Pass (no read-result cache; see known limitations) |
+
+### Security and permissions validation
+
+All checks passed in isolated temp projects with fake secret markers (no real
+credentials): in-boundary read allowed; `.env` secret read denied
+(`secret_file`) without leaking content; `.env.example` allowed; absolute
+outside path denied (`project_boundary`); `../` path traversal denied for read
+and directory listing; protected project-internal `.git/HEAD` denied; readonly
+mode allowed read and denied write without creating file; destructive
+`delete_file` required approval and rejection left file intact; approved delete
+created backup; dangerous `rm -rf /` denied before `subprocess.run`; command
+access to `.env` denied; command referencing outside path denied by project
+boundary.
+
+### Observability validation
+
+All checks passed: pre-existing event retained in append-only `events.jsonl`;
+`run_started`, lifecycle events through `final_report` with `completed=true`;
+every emitted record carried `run_id` and `session_id`; no prompt, reply, or
+file-body markers appeared in the log; no `response.md` created; concurrent
+threaded appends produced 4 x 16 complete parseable lines with 4 distinct runs;
+simulated read-only log failure was non-fatal, emitted one warning, populated
+`last_logging_error()`, and leaked no secret; transient LLM retry emitted
+metadata-only `llm_retry` with attempt/max_retries/delay/error_type and no
+prompt/response/key markers.
 
 ## Latest execution results
 
-### Full suite (T-007, latest)
+### Full suite (T-007, historical)
 
 Command:
 

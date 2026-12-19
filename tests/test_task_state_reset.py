@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 import uuid
@@ -406,6 +407,136 @@ class MultiTaskGraphTests(unittest.TestCase):
             )
             self.assertEqual(fake.tool_requests, 3)
             self.assertEqual(fake.chat_calls, 0)
+
+    def test_subtasks_share_session_journal_and_combined_report(self) -> None:
+        from coding_agent.graph.builder import graph
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            request = (
+                "first create alpha.py with print('alpha') "
+                "second create beta.py with print('beta')"
+            )
+            fake = _ScriptedLoopLLM(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "create_file",
+                                "arguments": json.dumps(
+                                    {"path": "alpha.py", "content": "print('alpha')\n"}
+                                ),
+                            }
+                        ],
+                    },
+                    {"content": "Created alpha.py.", "tool_calls": []},
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-2",
+                                "name": "create_file",
+                                "arguments": json.dumps(
+                                    {"path": "beta.py", "content": "print('beta')\n"}
+                                ),
+                            }
+                        ],
+                    },
+                    {"content": "Created beta.py.", "tool_calls": []},
+                ]
+            )
+            emitted: list[tuple[str, dict]] = []
+
+            def record_event(event_type: str, **payload) -> None:
+                emitted.append((event_type, payload))
+
+            initial = create_initial_state()
+            initial["agent_mode"] = "build"
+            initial["permission_mode"] = "auto"
+            old_cwd = Path.cwd()
+            os.chdir(project)
+            try:
+                with ExitStack() as stack:
+                    stack.enter_context(
+                        patch.object(nodes, "LLMClient", return_value=fake)
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            nodes, "prompt_input", side_effect=[request, "yes"]
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(
+                            nodes, "has_prompt_mode_override", return_value=False
+                        )
+                    )
+                    stack.enter_context(patch.object(nodes, "reset_events"))
+                    stack.enter_context(
+                        patch.object(nodes, "emit_event", side_effect=record_event)
+                    )
+                    stack.enter_context(redirect_stdout(io.StringIO()))
+                    raw_result = graph.invoke(
+                        initial,
+                        config={
+                            "configurable": {
+                                "thread_id": f"test-t003-shared-{uuid.uuid4().hex}"
+                            }
+                        },
+                    )
+            finally:
+                os.chdir(old_cwd)
+
+            self.assertTrue((project / "alpha.py").is_file())
+            self.assertTrue((project / "beta.py").is_file())
+            result = (
+                raw_result
+                if isinstance(raw_result, dict)
+                else raw_result.model_dump()
+            )
+            journal = (
+                raw_result.get("change_journal")
+                if isinstance(raw_result, dict)
+                else raw_result.change_journal
+            )
+            self.assertEqual(result["pending_tasks"], [])
+            self.assertEqual(
+                [Path(path).name for path in result["created_files"]],
+                ["beta.py"],
+            )
+            self.assertEqual(
+                [
+                    (entry["action"], Path(entry["path"]).name)
+                    for entry in result["change_summary"]
+                ],
+                [("created", "alpha.py"), ("created", "beta.py")],
+            )
+            final_event = next(
+                payload for event_type, payload in emitted
+                if event_type == "final_report"
+            )
+            self.assertEqual(
+                [
+                    Path(entry["path"]).name
+                    for entry in final_event["change_summary"]
+                ],
+                ["alpha.py", "beta.py"],
+            )
+            self.assertCountEqual(
+                [Path(path).name for path in final_event["created_files"]],
+                ["alpha.py", "beta.py"],
+            )
+            self.assertEqual(fake.tool_requests, 4)
+            self.assertEqual(fake.chat_calls, 0)
+
+            journal = journal or result.get("change_journal")
+            self.assertIsInstance(journal, ChangeJournal)
+            self.assertEqual(len(journal.changes), 2)
+            rollback = journal.rollback()
+            self.assertTrue(rollback["success"])
+            self.assertFalse((project / "alpha.py").exists())
+            self.assertFalse((project / "beta.py").exists())
 
 
 if __name__ == "__main__":

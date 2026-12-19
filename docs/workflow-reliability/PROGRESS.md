@@ -13,6 +13,7 @@ Last updated: 2026-12-19
 | T-005 | Wire retry configuration and emit retry metadata | `DONE` | 2026-12-18 | Wired `MAX_RETRIES` into dynamic `AgentState.max_retries` and initial/CLI state defaults; added best-effort metadata-only `llm_retry`/`llm_retry_exhausted` events for transient provider retries and exhaustion. Added 6 tests; targeted 157 passed; full suite 371 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-006 | Resolve `@mentions` against the approved project directory | `DONE` | 2026-12-19 | Unified project-root resolution in `inspect_project`; target/mention extraction and `resolve_mentions` use the resolved project directory via `resolve_project_path`, preserving boundary/secret skips. Added 3 tests; targeted 154 passed; full suite 381 tests: 374 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-007 | Bound classic proposal and operation-generation prompts | `DONE` | 2026-12-19 | Added weighted `assemble_bounded_prompt()` and routed classic proposal, operation-generation, and error-investigation prompts through it; target content prioritized, correction evidence preserved, strict token clamp with markers. Added 7 tests; targeted 179 passed; full suite 388 tests: 381 passed, same 5 baseline `test_ui` failures, 2 skipped. |
+| Validation pass | Full-suite, A-E scenario, security/permissions, and observability validation | `DONE` | 2026-12-19 | Fixed F-012 (composer width/hint), F-013 (startup mode override leak), F-014 (multi-subtask session journal loss); added regression tests. Full suite: 391 tests in 85.532s, OK (skipped=2). Scenarios A-E, security, and observability checks passed; no production project files modified by validation. |
 
 ## Execution log
 
@@ -299,6 +300,48 @@ Last updated: 2026-12-19
 - Added ADR-012 and updated README, `docs/architecture.md`, `FINDINGS.md`
   mapping, `TEST_MATRIX.md`, `PROGRESS.md`, and `SESSION_HANDOFF.md`.
 
+### 2026-12-19 - Validation pass (post T-007, DONE)
+
+- Validated completed T-001..T-007 behavior and ran the full suite, isolated
+  scenarios A-E, security/permissions checks, and observability checks without
+  modifying production project files or using real credentials.
+- Confirmed and fixed three defects (recorded in `FINDINGS.md`):
+  - **F-012 (Medium):** `ui.prompts._composer_width()` returned full terminal
+    width due to dead-code early return, and concise startup hint was missing;
+    restored ratio/cap (`min(int(width*0.94), 100, width)`) and hint, updated
+    stale UI layout assertions to verify rail/padding and capped widths.
+  - **F-013 (Medium):** CLI startup `set_mode(...)` set
+    `_mode_overridden=True`, leaking configured mode as a user override across
+    calls/tests; added `override` flag and passed `override=False` at startup.
+  - **F-014 (High):** per-subtask dynamic agent loops created fresh
+    `AgentSession`/`ChangeJournal` and overwrote `state.change_journal` and
+    `change_summary`, losing earlier subtasks from final report and rollback;
+    `run_agent_loop()` now accepts/uses the session journal and
+    `nodes.agent_loop()` accumulates only current-run created files.
+- Regression tests added: UI width/header assertions, CLI/mode override tests,
+  and `test_subtasks_share_session_journal_and_combined_report`.
+- Verification:
+  - Full suite `uv run python -m unittest discover -s tests -v`: Ran 391 tests
+    in 85.532s - OK (skipped=2), exit 0.
+  - Targeted 13-suite run: Ran 179 tests in 15.043s - OK (skipped=2).
+  - Scenarios A-E: A/B/C/D/E pass after F-014 (C combined `change_summary`,
+    final report, and rollback verified); D in-memory checkpoint recovery and
+    E repeated-call safeguards verified; no read cache (known limitation) and
+    no cross-process session resume (roadmap).
+  - Security/permissions: all boundary escape, traversal, secret/env,
+    protected path, readonly, destructive approval/rejection, dangerous
+    command, and command boundary checks passed.
+  - Observability: append-only retention, run/session attribution, concurrent
+    append integrity, metadata-only retry, non-fatal logging failure, lifecycle
+    reconstruction, no prompt/response/file-body leakage, no `response.md` all
+    passed.
+- Updated `FINDINGS.md`, `TEST_MATRIX.md`, `PROGRESS.md`,
+  `SESSION_HANDOFF.md`, and ADR-008 note.
+
 ## Next task
 
-No remaining planned tasks; T-001 through T-007 are `DONE`.
+No remaining planned tasks; T-001 through T-007 are `DONE` and the validation
+pass is complete. Known limitations: no read-result cache/reuse (bounded
+repeated calls), in-memory checkpointer only (cross-process session resume is
+roadmap), and per-task change count fields reset while session journal/change
+summary persist.

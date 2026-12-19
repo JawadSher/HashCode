@@ -135,8 +135,10 @@ class PromptTests(unittest.TestCase):
             result = prompt_input("")
 
         self.assertEqual(result, "Hi what you can do for me")
-        prompt_text = "".join(text for _style, text in session.args[0])
-        self.assertIn("┃", prompt_text)
+        fragments = session.args[0]
+        prompt_text = "".join(text for _style, text in fragments)
+        self.assertEqual(prompt_text.strip(), "")
+        self.assertIn("class:prompt.input", [style for style, _text in fragments])
         self.assertTrue(session.kwargs["multiline"])
         toolbar = "".join(text for _style, text in session.kwargs["bottom_toolbar"]())
         self.assertIn("shift+tab agents", toolbar)
@@ -170,8 +172,14 @@ class PromptTests(unittest.TestCase):
 
         from coding_agent.ui import prompts
 
-        frame = "".join(text for _style, text in prompts._prompt_message(""))
-        self.assertIn("┃", frame)
+        fragments = prompts._prompt_message("")
+        frame = "".join(text for _style, text in fragments)
+        self.assertEqual(frame.strip(), "")
+        self.assertIn("class:prompt.input", [style for style, _text in fragments])
+        rail = prompts._ComposerRail().create_margin(None, 1, 1)
+        rail_text = "".join(text for _style, text in rail if text != "\n")
+        self.assertIn("▌", rail_text)
+        self.assertIn("class:composer-rail", [style for style, _text in rail])
         toolbar = "".join(text for _style, text in prompts._prompt_toolbar())
         self.assertIn("Build", toolbar)
         self.assertIn("Groq", toolbar)
@@ -194,9 +202,12 @@ class PromptTests(unittest.TestCase):
             toolbar = "".join(text for _style, text in prompts._prompt_toolbar())
             self.assertEqual(toolbar.count("\n"), 1)
             metadata, footer = toolbar.split("\n")
-            self.assertEqual(len(metadata), prompts._composer_width())
-            self.assertEqual(len(footer), prompts._composer_width())
-            self.assertLessEqual(prompts._composer_width(), 100)
+            width = prompts._composer_width()
+            self.assertEqual(width, 100)
+            self.assertLessEqual(width, 100)
+            # The rail and inner panel padding occupy two columns beside metadata.
+            self.assertEqual(len(metadata), width - 2)
+            self.assertEqual(len(footer), width)
             self.assertIn("openai/gpt-oss-120b  Groq  ·  ask", metadata)
             self.assertIn("shift+tab agents", footer)
             self.assertIn("ctrl+p commands", footer)
@@ -205,8 +216,10 @@ class PromptTests(unittest.TestCase):
         with patch.object(prompts, "_terminal_width", return_value=24):
             toolbar = "".join(text for _style, text in prompts._prompt_toolbar())
             metadata, footer = toolbar.split("\n")
-            self.assertEqual(len(metadata), 24)
-            self.assertEqual(len(footer), 24)
+            width = prompts._composer_width()
+            self.assertEqual(width, 22)
+            self.assertEqual(len(metadata), width - 2)
+            self.assertEqual(len(footer), width)
             self.assertIn("Build", metadata)
             self.assertIn("shift+tab", footer)
             self.assertIn("ctrl+p", footer)
@@ -230,8 +243,20 @@ class PromptTests(unittest.TestCase):
 
                 self.assertEqual(input_window.height.min, COMPOSER_INPUT_ROWS)
                 self.assertGreaterEqual(COMPOSER_INPUT_ROWS, 2)
-                self.assertEqual(len(input_window.left_margins), 1)
-                self.assertEqual(len(input_window.right_margins), 1)
+                self.assertEqual(len(input_window.left_margins), 2)
+                self.assertEqual(len(input_window.right_margins), 2)
+                self.assertIsInstance(
+                    input_window.left_margins[0], prompts._ComposerGutter
+                )
+                self.assertIsInstance(
+                    input_window.left_margins[1], prompts._ComposerRail
+                )
+                self.assertIsInstance(
+                    input_window.right_margins[0], prompts._ComposerPadding
+                )
+                self.assertIsInstance(
+                    input_window.right_margins[1], prompts._ComposerGutter
+                )
 
                 prompts._apply_session_layout(composer=False)
                 self.assertEqual(input_window.left_margins, [])

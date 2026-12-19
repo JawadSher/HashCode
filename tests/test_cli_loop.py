@@ -58,6 +58,26 @@ class CliLoopTests(unittest.TestCase):
 
         self.assertEqual(invoke.call_count, 2)
 
+    def test_main_startup_mode_does_not_leak_user_override(self) -> None:
+        from coding_agent.ui import prompts
+
+        old_mode = prompts.get_mode()
+        old_override = prompts.has_mode_override()
+        self.addCleanup(lambda: prompts.set_mode(old_mode, override=old_override))
+
+        prompts.set_mode("plan")
+        with (
+            patch("coding_agent.cli.AGENT_MODE", "review"),
+            patch(
+                "coding_agent.cli.graph.invoke",
+                return_value={"execution_status": "exited"},
+            ),
+        ):
+            main()
+            self.assertFalse(prompts.has_mode_override())
+            self.assertEqual(prompts.get_mode(), "review")
+            self.assertEqual(create_initial_state()["agent_mode"], "review")
+
 
 if __name__ == "__main__":
     unittest.main()

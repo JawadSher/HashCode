@@ -1011,6 +1011,11 @@ def agent_loop(state: AgentState) -> AgentState:
         "test_results": state.test_results,
         "execution_status": state.execution_status,
     }
+    prior_journal_len = (
+        len(state.change_journal.changes)
+        if isinstance(state.change_journal, ChangeJournal)
+        else 0
+    )
     with activity("Investigating", "agent loop"):
         result = run_agent_loop(
             llm=llm,
@@ -1028,6 +1033,11 @@ def agent_loop(state: AgentState) -> AgentState:
             context_facts=context_facts,
             agent_mode=mode.name,
             max_steps=AGENT_LOOP_MAX_STEPS,
+            change_journal=(
+                state.change_journal
+                if isinstance(state.change_journal, ChangeJournal)
+                else None
+            ),
         )
 
     state.agent_steps = result.steps
@@ -1038,7 +1048,7 @@ def agent_loop(state: AgentState) -> AgentState:
         state.change_journal = result.change_journal
     if getattr(result, "change_summary", None):
         state.change_summary = list(result.change_summary)
-        for entry in result.change_summary:
+        for entry in result.change_summary[prior_journal_len:]:
             if not isinstance(entry, dict) or entry.get("action") != "created":
                 continue
             created_path = str(entry.get("path") or "")

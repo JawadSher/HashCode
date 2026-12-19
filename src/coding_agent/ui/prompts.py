@@ -170,8 +170,8 @@ def _metadata_line(width: int):
 
     fragments = None
     for show_provider, show_permission in (
-        (False, False),
-        (False, False),
+        (True, True),
+        (True, False),
         (False, False),
     ):
         if show_permission and not permission:
@@ -280,8 +280,6 @@ def _terminal_width() -> int:
 def _composer_width() -> int:
     """Return the responsive, capped width available inside the composer."""
     width = _terminal_width()
-    if width:
-        return width
     return max(
         1,
         min(int(width * _COMPOSER_WIDTH_RATIO), _MAX_COMPOSER_WIDTH, width),
@@ -567,10 +565,11 @@ def _multiline_key_bindings(*, palette_enabled: bool = True):
     return bindings
 
 
-def set_mode(mode: str) -> None:
+def set_mode(mode: str, *, override: bool = True) -> None:
+    """Set the active prompt mode, optionally marking it as a user override."""
     global _mode, _mode_overridden
     _mode = mode
-    _mode_overridden = True
+    _mode_overridden = override
 
 
 def get_mode() -> str:

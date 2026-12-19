@@ -119,6 +119,11 @@ def _welcome_hint() -> str:
     return "What are we building today?"
 
 
+def _welcome_commands() -> str:
+    """Return the concise exit and command hint shown on startup."""
+    return "/help commands  ·  /exit to leave"
+
+
 def render_header(project: str, mode: str, *, centered: bool = False) -> None:
     """Show the compact wordmark and session identity above the prompt."""
     global _startup_screen
@@ -133,7 +138,7 @@ def render_header(project: str, mode: str, *, centered: bool = False) -> None:
         # Reserve room for the branding, composer, and footer on the welcome view.
         logo_rows = wordmark_height() if full_logo else 1
         composer_rows = COMPOSER_INPUT_ROWS + 4  # input, metadata, panel pad, gap, footer
-        total_rows = logo_rows + 1 + 1 + 1 + composer_rows
+        total_rows = logo_rows + 1 + 1 + 1 + 1 + composer_rows
         top_padding = max(0, (console.height - total_rows) // 2)
         if top_padding:
             console.print("\n" * top_padding, end="")
@@ -149,6 +154,7 @@ def render_header(project: str, mode: str, *, centered: bool = False) -> None:
         console.print(_compact_brand(), justify="center")
         console.print(_compact_identity(mode, project_name), justify="center")
     console.print(Text(_welcome_hint(), style="muted"), justify="center")
+    console.print(Text(_welcome_commands(), style="muted"), justify="center")
     console.print()
     if centered and console.is_terminal:
         console.file.flush()

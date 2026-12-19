@@ -123,6 +123,11 @@ Status legend: `Accepted`, `Proposed`, `Superseded`.
   explicitly added to the session inventory. Clearing `dependency_info` per
   task removes `target_file` and stale discovery entries while the journal,
   session allowlist, modes, and pending queue persist as intended.
+- **Validation update (2026-12-19):** The dynamic runtime now receives the
+  existing session `change_journal` from `nodes.agent_loop()` (seeding a fresh
+  `AgentSession` when needed) so each subtask run appends to the shared journal
+  and combined `change_summary`/rollback instead of replacing prior entries
+  (finding F-014).
 
 ## ADR-009 — Event log is append-only and attributed by session and run
 

@@ -38,6 +38,86 @@
 | F-006, F-008 | T-005 (config-derived task retry limit and metadata-only LLM retry events) | `DONE` (see `PROGRESS.md`) |
 | F-007 | T-006 | `DONE` (see `PROGRESS.md`) |
 | F-011 | T-007 | `DONE` (see `PROGRESS.md`) |
+| F-012, F-013, F-014 | Validation pass (post T-007) | `FIXED` (see `PROGRESS.md`) |
+
+## Validation-discovered findings (2026-12-19, post T-007)
+
+### F-012 - UI composer width ignored its responsive ratio and cap (Medium)
+
+- **Reproduction:** Run `uv run python -m unittest tests.test_ui -v`; five
+  composer/header tests fail. At a wide terminal `_composer_width()` returned
+  the full terminal width instead of the capped value, and `render_header()`
+  omitted the concise startup command hint.
+- **Actual vs expected:** Composer width was the full terminal width (and
+  header omitted `/help commands  ·  /exit to leave`); expected width is
+  `min(int(width * 0.94), 100, width)`, with concise exit/help hint shown.
+- **Verified root cause:** `prompts._composer_width()` had an unconditional
+  `if width: return width` before the ratio/cap calculation, making
+  `_COMPOSER_WIDTH_RATIO` and `_MAX_COMPOSER_WIDTH` dead code. `components`
+  also lacked the concise startup hint expected by the header tests, and
+  several UI tests still asserted the pre-rail/padding layout.
+- **Affected components:** `src/coding_agent/ui/prompts.py`,
+  `src/coding_agent/ui/components.py`, `tests/test_ui.py`.
+- **Fix:** Removed the early return; restored concise startup hint in
+  `render_header()`; updated stale layout assertions to verify the rail/padding
+  layout and expected widths without weakening assertions.
+- **Regression tests:** `tests/test_ui.py` (composer metadata/footer width
+  assertions `width == 100` and `width == 22`, rail/gutter margins, header
+  startup hint).
+- **Status:** `FIXED`.
+
+### F-013 - CLI startup marked configured mode as a user override (Medium)
+
+- **Reproduction:** With global prompt state reset, run
+  `test_cli_loop` before `test_agent_modes` or call `main()` with patched
+  `AGENT_MODE`; later `create_initial_state()` used stale `get_mode()` instead
+  of configured `AGENT_MODE`.
+- **Actual vs expected:** CLI startup called `set_mode(...)`, setting
+  `prompts._mode_overridden = True`; expected startup configuration not to be
+  recorded as an interactive user override, so `has_mode_override()` remains
+  false and `create_initial_state()` reads configured `AGENT_MODE` unless the
+  user explicitly ran `/mode`.
+- **Verified root cause:** `prompts.set_mode()` always set
+  `_mode_overridden = True`, and `_run_interactive_agent()` used it for startup
+  configuration; global mode state leaked across tests/calls.
+- **Affected components:** `src/coding_agent/ui/prompts.py`,
+  `src/coding_agent/cli.py`, `tests/test_cli_loop.py`,
+  `tests/test_agent_modes.py`.
+- **Fix:** Added `set_mode(mode, *, override=True)` and passed
+  `override=False` from CLI startup; user `/mode` changes remain overrides.
+- **Regression tests:**
+  `tests/test_cli_loop.py::CliLoopTests::test_main_startup_mode_does_not_leak_user_override`,
+  `tests/test_agent_modes.py::AgentModeGraphTests::test_user_mode_override_wins_over_configured_mode`.
+- **Status:** `FIXED`.
+
+### F-014 - Multi-subtask agent runs replaced the session change journal (High)
+
+- **Reproduction:** In an isolated temp project, submit a request with three
+  numbered sub-tasks that each create a file (`alpha.py`, `beta.py`,
+  `gamma.py`). All files are created and each task runs, but the session
+  `change_summary` and `final_report` event contain only the last task's
+  `gamma.py`; session rollback can only undo the last task.
+- **Actual vs expected:** Earlier subtask entries disappeared from
+  `change_summary`/`final_report`; expected the session-scoped
+  `ChangeJournal` and `change_summary` to accumulate all subtasks so the
+  combined report and session rollback cover every task.
+- **Verified root cause:** `run_agent_loop()` created a fresh `AgentSession`
+  (with an empty `ChangeJournal`) whenever no session was passed;
+  `nodes.agent_loop()` did not pass `state.change_journal`, then assigned the
+  fresh journal/summary back to state, overwriting prior session history.
+- **Affected components:** `src/coding_agent/runtime/agent_loop.py`,
+  `src/coding_agent/graph/nodes.py`, `src/coding_agent/tools/change_tracker.py`
+  (session journal behavior), `tests/test_task_state_reset.py`.
+- **Fix:** `run_agent_loop()` accepts an optional `change_journal` and seeds
+  the fresh `AgentSession` with it; `nodes.agent_loop()` passes the existing
+  session journal; `created_files` accumulates only newly added journal
+  entries from the current run (prior subtask entries remain in
+  `change_summary`).
+- **Regression tests:**
+  `tests/test_task_state_reset.py::MultiTaskGraphTests::test_subtasks_share_session_journal_and_combined_report`
+  (verifies combined `change_summary`, final report event, per-run
+  `created_files`, and rollback of both files).
+- **Status:** `FIXED`.
 
 ## Weaknesses noted but not yet converted to findings
 
@@ -48,3 +128,16 @@ they are not counted as confirmed bugs until reproduced.
   they no longer imply any file persistence.
 - Historical upgrade documents (`UPGRADES.md`, `UPGRADE_PROGRESS.md`) retain
   `response.md` mentions as history; they are not active behavior documentation.
+
+## Validation notes and known limitations
+
+- Scenario E repeated tool calls: the runtime has no read-result cache/reuse
+  path; repeated reads re-execute (bounded by `max_repeated_calls` and doom-loop
+  detection), and modified files are refreshed. This is a documented
+  optimization limitation, not a confirmed correctness defect.
+- Scenario D checkpoint recovery uses the existing in-memory LangGraph
+  checkpointer (`MemorySaver`) for same-process interruption/resume; persistent
+  cross-process session resume remains on the roadmap.
+- Multi-subtask per-task fields (`modified_files`, `created_files`,
+  `deleted_paths`) intentionally reset between subtasks per ADR-008; the
+  combined session record is `change_summary` and journal-backed rollback.

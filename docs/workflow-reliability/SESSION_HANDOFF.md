@@ -1,82 +1,115 @@
 # Session Handoff
 
 - Date: 2026-12-19
-- Completed task: **T-007 — Bound classic proposal and operation-generation prompts**
-- Task status: `DONE`
-- Next task ID: none (all planned tasks T-001 through T-007 are `DONE`)
+- Latest session: **Validation and stabilization pass (post T-007)**
+- Status: complete; T-001 through T-007 remain `DONE`
+- Next task ID: none (all planned tasks are complete)
+- Release baseline: **STABLE WITH KNOWN LIMITATIONS**
 
 ## Completed this session
 
-- Implemented only T-007 (finding F-011); T-001 through T-006 remain `DONE`.
-- Added `assemble_bounded_prompt()` in `context/compaction.py` (exported from
-  `context`):
-  - weights prompt sections with water-filling so small sections stay intact
-    and large sections share remaining budget;
-  - truncates oversized sections individually with the explicit
-    `... [truncated to fit context budget]` marker;
-  - strictly clamps the complete prompt to `CONTEXT_TOKEN_BUDGET` characters
-    (4 chars/token) while preserving the fixed preamble.
-- Routed classic manual prompts through the bounded helper:
-  - `generate_edit_operations`: fixed schema/safety instructions plus weighted
-    task summary, project, target path, target content (highest weight so
-    exact edit text stays available), findings, instructions, and proposed
-    solution;
-  - `propose_solution`: bounded structured context, dedicated
-    validation/verification evidence section for correction attempts, and
-    bounded assembled context, with mode/safety preamble preserved;
-  - `investigate_error`: bounded task summary and traceback sections.
-- Nodes resolve the active context budget dynamically so config overrides and
-  node-level test overrides are honored.
-- Addressed finding F-011 and added ADR-012.
-- Updated README, `docs/architecture.md`, `FINDINGS.md`, `PROGRESS.md`,
-  `TEST_MATRIX.md`, and `SESSION_HANDOFF.md`.
+- Validated the completed application with the full test suite, isolated
+  real-world scenarios A-E, security/permissions checks, and observability
+  checks. Validation used isolated temporary projects and scripted fake LLMs;
+  no production project files or real credentials were touched.
+- Confirmed and fixed three defects:
+  - **F-012 (Medium, UI):** `ui.prompts._composer_width()` returned full
+    terminal width due to an unconditional early return, making the responsive
+    ratio and max cap dead code; restored concise startup hint and updated
+    stale UI layout tests to assert the capped widths/rail layout.
+  - **F-013 (Medium, CLI/mode state):** CLI startup marked configured
+    `AGENT_MODE` as a user override (`set_mode(..., override=True)`), leaking
+    global prompt mode across calls/tests; added `set_mode(..., override=False)`
+    for startup while keeping `/mode` as a user override.
+  - **F-014 (High, multi-subtask change tracking):** each dynamic agent-loop
+    subtask created a fresh `AgentSession`/`ChangeJournal` and overwrote
+    `state.change_journal`/`change_summary`, so combined reports and rollback
+    retained only the last subtask; `run_agent_loop()` now accepts the session
+    journal and `nodes.agent_loop()` seeds it and appends only current-run
+    created files.
+- Added/updated regression tests in `tests/test_ui.py`,
+  `tests/test_agent_modes.py`, `tests/test_cli_loop.py`, and
+  `tests/test_task_state_reset.py`.
 
-## Files changed
+## Files changed (uncommitted)
 
-Modified:
-- `src/coding_agent/context/compaction.py`
-- `src/coding_agent/context/__init__.py`
+Production:
+- `src/coding_agent/cli.py`
 - `src/coding_agent/graph/nodes.py`
-- `README.md`
-- `docs/architecture.md`
-- `docs/workflow-reliability/ARCHITECTURE_DECISIONS.md`
+- `src/coding_agent/runtime/agent_loop.py`
+- `src/coding_agent/ui/components.py`
+- `src/coding_agent/ui/prompts.py`
+
+Tests:
+- `tests/test_agent_modes.py`
+- `tests/test_cli_loop.py`
+- `tests/test_task_state_reset.py`
+- `tests/test_ui.py`
+
+Tracking docs:
+- `docs/workflow-reliability/ARCHITECTURE_DECISIONS.md` (ADR-008 note)
 - `docs/workflow-reliability/FINDINGS.md`
 - `docs/workflow-reliability/PROGRESS.md`
-- `docs/workflow-reliability/TEST_MATRIX.md`
 - `docs/workflow-reliability/SESSION_HANDOFF.md`
+- `docs/workflow-reliability/TEST_MATRIX.md`
 
-Created:
-- `tests/test_prompt_bounds.py` (7 tests)
-
-No earlier task files were reverted.
+No untracked files or existing user changes were discarded.
 
 ## Tests executed and actual results
 
-1. `uv run python -m unittest tests.test_prompt_bounds -v`
-   - **OK — Ran 7 tests in 0.036s.**
-2. Combined targeted run:
-   `uv run python -m unittest tests.test_agent_modes tests.test_prompt_bounds tests.test_llm_output tests.test_permission_engine tests.test_validation_loop tests.test_verification tests.test_workflow_outcomes tests.test_context tests.test_context_engineering tests.test_agent_loop tests.test_conversation_routing tests.test_llm_retries tests.test_llm_tools tests.test_task_state_reset tests.test_observability tests.test_cli_loop tests.test_architecture`
-   - **OK — Ran 179 tests in 13.910s.**
-3. `uv run python -m unittest discover -s tests`
-   - **Ran 388 tests in 106.781s — FAILED (failures=5, skipped=2)**;
-     381 passed.
-   - The 5 failures are only the pre-existing `tests/test_ui.py` baseline
-     failures (`test_composer_rows_are_responsive_and_capped`,
-     `test_composer_window_stays_content_sized_and_centered`,
-     `test_main_composer_frame_and_slash_completion`,
-     `test_terminal_enter_submits_and_control_enter_inserts_newline`,
-     `test_header_shows_exit_options_and_commands`), also reproduced at
-     baseline commit `36ae1a0` in T-001. All non-UI suites pass.
+1. `uv run python -m unittest discover -s tests -v`
+   - **Ran 391 tests in 85.532s - OK (skipped=2)**, exit 0.
+2. Targeted 13-suite validation run:
+   `tests.test_ui`, `test_cli_loop`, `test_agent_modes`,
+   `test_task_state_reset`, `test_observability`, `test_event_logging`,
+   `test_llm_retries`, `test_runtime`, `test_file_safety`,
+   `test_permission_engine`, `test_agent_loop`,
+   `test_conversation_routing`, `test_architecture`
+   - **Ran 179 tests in 15.043s - OK (skipped=2)**, exit 0.
+3. Isolated scenarios:
+   - A (multiple bug fixes): PASS - all three `calc.py` bugs fixed,
+     validation/tests passed, final report completed, no `response.md`.
+   - B (no-change explanation): PASS - explanation retained,
+     `agent_loop_outcome=completed`, no proposal/apply/approval or file edits.
+   - C (multiple independent tasks): PASS after F-014 - all three files
+     created, per-task state isolated/reset, 6 tool requests and 0 chat calls,
+     combined `change_summary`/final report includes all three, rollback
+     removes all created files.
+   - D (interruption/recovery): PASS - partial apply failure rolled back,
+     already-applied reproposal skipped without duplicate, in-memory
+     checkpoint interruption before validation resumed same thread without LLM
+     re-execution, retry limit reported failure without false completion.
+   - E (repeated tool calls): PASS - repeated unchanged read stopped at 2
+     executions (`doom_loop`), modified file read refreshed to `VALUE = 99`,
+     sufficient-evidence stop after 1 read/2 steps.
+4. Security/permissions: all checks passed (in-boundary read, `.env` secret
+   denial without content leak, `.env.example` allowed, outside path,
+   traversal, protected `.git`, readonly write denial, destructive approval
+   rejection/approval with backup, dangerous command pre-execution denial,
+   command secret/boundary denials).
+5. Observability: all checks passed (append-only retention, lifecycle events
+   with `run_id`/`session_id`, concurrent append integrity, non-fatal logging
+   failure warning/status, metadata-only retry event, no prompt/response/file
+   body leakage, no `response.md`).
 
-## Remaining issues / follow-ups
+## Remaining issues / known limitations
 
-- Pre-existing `tests/test_ui.py` console/terminal-width failures (5) in this
-  non-console environment; unrelated to T-007, not addressed.
-- Existing custom-order global prompt-mode pollution: running CLI/observability
-  suites before `test_agent_modes` in a custom order can fail mode tests; full
-  discover order is unaffected. Targeted runs place `test_agent_modes` first.
-- No open findings or planned tasks remain in the workflow reliability plan.
+- No read-result cache/reuse in the runtime; repeated calls re-execute reads
+  and are bounded by repeat detection/fixed limits. Modified files are
+  refreshed correctly.
+- Checkpoint interruption/resume uses the existing in-memory `MemorySaver`;
+  persistent cross-process session resume remains on the roadmap.
+- Per-task fields (`modified_files`, `created_files`, `deleted_paths`) reset
+  between subtasks per ADR-008; session-wide combined history is exposed via
+  `change_summary`, final report `created_files`, and rollback journal. The
+  user-facing task summary count line is therefore current-task based while
+  `Changed:` lists the combined session changes.
+- No open findings; F-012 through F-014 fixed and covered by tests.
+
+## Suggested commit message
+
+`fix: stabilize UI layout, mode override isolation, and multi-task change journal`
 
 ## Next task
 
-None. `IMPLEMENTATION_PLAN.md` tasks T-001 through T-007 are all `DONE`.
+None. Validation scope is complete; T-001 through T-007 are `DONE`.

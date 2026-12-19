@@ -158,7 +158,7 @@ def _run_interactive_agent() -> int:
     from .ui import render_header
     from .ui.prompts import get_mode, set_mode
 
-    set_mode(normalize_mode(AGENT_MODE))
+    set_mode(normalize_mode(AGENT_MODE), override=False)
     render_header(str(Path.cwd()), get_mode(), centered=True)
     thread_id = str(uuid.uuid4())
     set_session_id(thread_id)

@@ -188,12 +188,15 @@ def run_agent_loop(
     max_steps: int = AGENT_LOOP_MAX_STEPS,
     max_context_tokens: int = CONTEXT_TOKEN_BUDGET,
     session: AgentSession | None = None,
+    change_journal: Any = None,
     cancel_event: threading.Event | None = None,
 ) -> AgentLoopResult:
     """Run the dynamic tool-calling loop until completion or a safeguard stops it."""
     project_dir_str = str(project_dir)
     if session is None:
         session = AgentSession(project_dir=project_dir_str, max_steps=max_steps)
+        if change_journal is not None:
+            session.change_journal = change_journal
     if current_session_id() is None:
         set_session_id(session.session_id)
 
