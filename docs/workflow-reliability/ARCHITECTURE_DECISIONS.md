@@ -192,3 +192,30 @@ Status legend: `Accepted`, `Proposed`, `Superseded`.
   mentions consistently against the target project, while relative traversal,
   outside absolute paths, and secret-file paths remain excluded from target
   content and mention context.
+
+## ADR-012 — Classic proposal and operation-generation prompts are bounded
+
+- **Status:** Accepted (2026-12-19, Task T-007)
+- **Context:** `generate_edit_operations()` and `propose_solution()` manually
+  concatenated target content, agent findings, project instructions, task
+  summary, proposed solution, and correction evidence into prompt strings
+  without enforcing `CONTEXT_TOKEN_BUDGET`. Oversized files or instructions
+  could overflow the model context, crowd out fixed safety/schema instructions,
+  or duplicate unbounded context from `build_context()`. `investigate_error()`
+  also interpolated an arbitrarily large traceback directly.
+- **Decision:** Add `assemble_bounded_prompt()` in `context/compaction.py` and
+  export it through `context`: it keeps the fixed preamble, allocates the
+  remaining character budget across weighted sections using water-filling,
+  truncates oversized sections with the explicit
+  `... [truncated to fit context budget]` marker, and clamps the final prompt
+  strictly to `CONTEXT_TOKEN_BUDGET`. Classic operation generation, solution
+  proposals (including a dedicated correction-evidence section), and error
+  investigation route their manual prompt assembly through this helper.
+  Operation-generation target content receives the highest section weight so
+  exact content stays available for replacements when it fits; config budget
+  overrides are resolved dynamically by nodes.
+- **Consequences:** Oversized target files, instructions, findings, solutions,
+  and tracebacks cannot exceed the configured prompt budget. Every truncated
+  section carries a visible marker, fixed schema/mode/safety instructions stay
+  intact, and scripted JSON operation parsing, approval, verification, and
+  mode restrictions are unchanged.

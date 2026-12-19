@@ -31,6 +31,129 @@ def truncate_to_budget(text: str, max_tokens: int) -> str:
     return text[:max_chars].rstrip() + "\n" + _TRUNCATION_MARKER
 
 
+def _truncate_exact(
+    text: str,
+    max_chars: int,
+    marker: str = _TRUNCATION_MARKER,
+) -> str:
+    """Bound text to ``max_chars`` including any truncation marker."""
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= len(marker) + 1:
+        return text[:max_chars]
+    prefix = text[: max_chars - len(marker) - 1].rstrip()
+    return (prefix + "\n" + marker)[:max_chars]
+
+
+def _allocate_section_chars(
+    lengths: list[int],
+    weights: list[float],
+    total_chars: int,
+) -> list[int]:
+    """Split ``total_chars`` across sections by weight, water-filling small ones."""
+    allocations = [0 for _ in lengths]
+    active = {index for index, length in enumerate(lengths) if length > 0}
+    remaining = max(0, total_chars)
+    safe_weights = [max(weight, 0.0001) for weight in weights]
+    while active and remaining > 0:
+        active_weight = sum(safe_weights[index] for index in active)
+        shares = {
+            index: remaining * safe_weights[index] / active_weight
+            for index in active
+        }
+        fitting = [
+            index
+            for index in active
+            if lengths[index] <= shares[index]
+        ]
+        if fitting:
+            for index in fitting:
+                allocations[index] = lengths[index]
+                remaining -= lengths[index]
+                active.remove(index)
+            continue
+        for index in sorted(active):
+            allocations[index] = int(shares[index])
+        leftover = remaining - sum(allocations[index] for index in active)
+        for index in sorted(active, key=lambda item: safe_weights[item], reverse=True):
+            if leftover <= 0:
+                break
+            allocations[index] += 1
+            leftover -= 1
+        break
+    return allocations
+
+
+def assemble_bounded_prompt(
+    preamble: str,
+    sections: list[tuple[Any, ...]],
+    *,
+    max_tokens: int = CONTEXT_TOKEN_BUDGET,
+) -> str:
+    """Assemble a manual prompt within a token budget with weighted sections.
+
+    ``sections`` entries are ``(heading, content)`` or
+    ``(heading, content, weight)``. Sections that exceed their budget are
+    truncated individually with a visible marker, and the final prompt is
+    bounded strictly to the configured character budget so no manual prompt
+    path can bypass the shared context limit.
+    """
+    max_chars = max(1, int(max_tokens)) * 4
+    normalized: list[tuple[str, str, float]] = []
+    for item in sections:
+        if len(item) == 3:
+            heading, content, weight = item
+        elif len(item) == 2:
+            heading, content = item
+            weight = 1.0
+        else:
+            raise ValueError("prompt sections must be (heading, content[, weight])")
+        normalized.append((str(heading), str(content), max(0.0001, float(weight))))
+
+    def _render(bodies: list[str]) -> str:
+        parts: list[str] = []
+        if preamble:
+            parts.append(preamble)
+        for (heading, _content, _weight), body in zip(normalized, bodies):
+            if body:
+                parts.append(body)
+            elif heading:
+                parts.append(heading)
+        return "\n\n".join(parts)
+
+    full_bodies = [
+        f"{heading}\n{content}" if heading and content else (heading or content)
+        for heading, content, _weight in normalized
+    ]
+    full_prompt = _render(full_bodies)
+    if len(full_prompt) <= max_chars:
+        return full_prompt
+
+    nonempty_bodies = [body for body in full_bodies if body]
+    part_count = (1 if preamble else 0) + len(nonempty_bodies)
+    separator_chars = 2 * max(0, part_count - 1)
+    available = max(0, max_chars - (len(preamble) if preamble else 0) - separator_chars)
+    allocations = _allocate_section_chars(
+        [len(body) for body in full_bodies],
+        [weight for _heading, _content, weight in normalized],
+        available,
+    )
+    bounded_bodies: list[str] = []
+    for body, allocation in zip(full_bodies, allocations):
+        if not body:
+            bounded_bodies.append("")
+        elif len(body) <= allocation:
+            bounded_bodies.append(body)
+        else:
+            bounded_bodies.append(_truncate_exact(body, allocation))
+    bounded_prompt = _render(bounded_bodies)
+    if len(bounded_prompt) > max_chars:
+        bounded_prompt = _truncate_exact(bounded_prompt, max_chars)
+    return bounded_prompt
+
+
 def manage_tool_output(content: str, max_chars: int) -> str:
     """Bound one tool result string while keeping a visible truncation marker."""
     if max_chars <= 0 or len(content) <= max_chars:

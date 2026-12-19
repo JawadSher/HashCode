@@ -1,10 +1,10 @@
 # Test Matrix
 
-Last updated: 2026-12-19 (after T-006)
+Last updated: 2026-12-19 (after T-007)
 
 ## Latest execution results
 
-### Full suite (T-006, latest)
+### Full suite (T-007, latest)
 
 Command:
 
@@ -12,8 +12,8 @@ Command:
 uv run python -m unittest discover -s tests
 ```
 
-Result: **Ran 381 tests in 191.191s — FAILED (failures=5, skipped=2)**.
-374 tests passed. The only 5 failures are the same pre-existing
+Result: **Ran 388 tests in 106.781s — FAILED (failures=5, skipped=2)**.
+381 tests passed. The only 5 failures are the same pre-existing
 `tests/test_ui.py` baseline failures:
 
 - `PromptTests.test_composer_rows_are_responsive_and_capped`
@@ -22,10 +22,25 @@ Result: **Ran 381 tests in 191.191s — FAILED (failures=5, skipped=2)**.
 - `PromptTests.test_terminal_enter_submits_and_control_enter_inserts_newline`
 - `RenderTests.test_header_shows_exit_options_and_commands`
 
-All non-UI suites pass, including the 3 new tests in
-`tests/test_mention_resolution.py`.
+All non-UI suites pass, including the 7 new tests in
+`tests/test_prompt_bounds.py`.
 
-### Targeted checks (T-006)
+### Targeted checks (T-007)
+
+- `uv run python -m unittest tests.test_prompt_bounds -v` → **OK**
+  (7 tests, 0.036s).
+- Combined targeted run of `tests.test_agent_modes`,
+  `tests.test_prompt_bounds`, `tests.test_llm_output`,
+  `tests.test_permission_engine`, `tests.test_validation_loop`,
+  `tests.test_verification`, `tests.test_workflow_outcomes`,
+  `tests.test_context`, `tests.test_context_engineering`,
+  `tests.test_agent_loop`, `tests.test_conversation_routing`,
+  `tests.test_llm_retries`, `tests.test_llm_tools`,
+  `tests.test_task_state_reset`, `tests.test_observability`,
+  `tests.test_cli_loop`, and `tests.test_architecture` → **OK**
+  (179 tests, 13.910s).
+
+### Full suite (T-006, historical)
 
 - `uv run python -m unittest tests.test_mention_resolution -v` → **OK**
   (3 tests, 0.393s).
@@ -309,6 +324,17 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T6-02 | Explicit target file outside launch cwd derives the target project root and resolves `@mentions` against it | `ProjectMentionResolutionTests::test_explicit_target_file_outside_cwd_resolves_project_mentions` | Project root and mention content come from target project; launch-cwd decoy absent | Pass |
 | T6-03 | Mention resolution and target extraction enforce project boundary and secret skips, including directory listings and secret target files | `ProjectMentionResolutionTests::test_mentions_and_target_extraction_keep_boundary_and_secret_skips` | Only in-project non-secret notes loaded; traversal/outside/secret content excluded; list hides secret entries; secret target not loaded | Pass |
 
+## T-007 behavior coverage (new/changed)
+
+| ID | Behavior / requirement | Test location | Expected | Status |
+|---|---|---|---|---|
+| T7-01 | Small bounded-prompt assembly is unchanged; weighted sections are truncated to budget with markers while preserving fixed preamble and headings | `tests/test_prompt_bounds.py::BoundedPromptHelperTests::test_small_prompt_is_returned_unchanged`, `...::test_weighted_sections_fit_budget_with_markers` | Small prompt exact; oversized prompt ≤ budget, marker present, higher-weight section receives more space | Pass |
+| T7-02 | Oversized operation-generation inputs produce a bounded prompt with marker while scripted JSON operations still parse | `ClassicPromptBoundsTests::test_operation_generation_prompt_is_bounded_and_scripted_parse_works` | Prompt ≤ `CONTEXT_TOKEN_BUDGET` chars; schema and target head present; marker present; CREATE_FILE parsed | Pass |
+| T7-03 | Exact target content stays available when it fits alongside oversized findings/instructions/solution | `ClassicPromptBoundsTests::test_exact_target_content_survives_alongside_oversized_sections` | Target head and exact tail present; prompt ≤ budget; marker present | Pass |
+| T7-04 | Patched `CONTEXT_TOKEN_BUDGET` config is respected by classic prompt assembly | `ClassicPromptBoundsTests::test_operation_generation_respects_patched_config_budget` | Prompt ≤ patched 1000-token budget; marker present; operations parsed | Pass |
+| T7-05 | Oversized retry proposal prompt stays bounded with mode/correction instructions and correction evidence preserved | `ClassicPromptBoundsTests::test_proposal_correction_prompt_is_bounded_and_keeps_evidence` | Prompt ≤ budget; marker, build mode, correction text, validation-error head, and target head present; proposal outcome proposed | Pass |
+| T7-06 | Oversized traceback investigation prompt stays bounded | `ClassicPromptBoundsTests::test_error_investigation_prompt_is_bounded` | Prompt ≤ budget; marker and error head present; root cause recorded | Pass |
+
 ## Future task coverage (planned)
 
 | Task | Required new tests | Status |
@@ -318,4 +344,7 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T-004 | Concurrent/session event retention; read-only log failure non-fatal diagnostic | `DONE` (T4-01 through T4-08) |
 | T-005 | `MAX_RETRIES` wiring; LLM retry metadata events on transient success/exhaustion | `DONE` (T5-01 through T5-05) |
 | T-006 | Mentions resolved from different cwd against target project; boundary/secret skips | `DONE` (T6-01 through T6-03) |
-| T-007 | Oversized inputs to operation-generation prompt stay within budget with truncation marker | `PENDING` |
+| T-007 | Oversized inputs to operation-generation prompt stay within budget with truncation marker | `DONE` (T7-01 through T7-06) |
+
+No planned tasks remain in `IMPLEMENTATION_PLAN.md`; T-001 through T-007 are
+`DONE`.

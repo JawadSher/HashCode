@@ -1,46 +1,42 @@
 # Session Handoff
 
 - Date: 2026-12-19
-- Completed task: **T-006 — Resolve `@mentions` against the approved project directory**
+- Completed task: **T-007 — Bound classic proposal and operation-generation prompts**
 - Task status: `DONE`
-- Next task ID (not started): **T-007**
+- Next task ID: none (all planned tasks T-001 through T-007 are `DONE`)
 
 ## Completed this session
 
-- Implemented only T-006 (finding F-007); T-001 through T-005 remain
-  `DONE`, and T-007 remains `PENDING`.
-- Unified project-root resolution in `inspect_project`:
-  - an existing `state.project_directory` is treated as the approved root;
-  - otherwise the root is derived from an explicit target file (nearest
-    project marker or parent), an explicit target directory, or resolved cwd
-    only when no project target exists;
-  - target-file extraction, mention-based file discovery, and
-    `resolve_mentions()` all use that resolved project directory instead of
-    launch cwd.
-- Hardened mention and target extraction:
-  - `extract_mentioned_file()` resolves relative paths against the project
-    root, rejects traversal/outside paths, and skips secret files;
-  - `extract_target_file()` accepts an optional base directory;
-  - `resolve_mentions()` uses `resolve_project_path()` for boundary
-    enforcement, skips secret files, filters secret entries from directory
-    listings, and fixes the shadowed `project` tools module alias;
-  - target files outside the resolved root or pointing at secret paths are not
-    loaded into project context.
-- Updated README, `docs/architecture.md`, and added ADR-011.
-- Added `tests/test_mention_resolution.py` (3 tests):
-  - project directory outside launch cwd resolves `@file` mentions from the
-    target project and ignores launch-cwd decoys, traversal, secret, and
-    outside absolute mentions;
-  - explicit target file outside cwd resolves its project root and
-    `@mentions` from that target project;
-  - mention/target resolution preserves boundary and secret skips, including
-    directory-listing filtering and secret target-file rejection.
+- Implemented only T-007 (finding F-011); T-001 through T-006 remain `DONE`.
+- Added `assemble_bounded_prompt()` in `context/compaction.py` (exported from
+  `context`):
+  - weights prompt sections with water-filling so small sections stay intact
+    and large sections share remaining budget;
+  - truncates oversized sections individually with the explicit
+    `... [truncated to fit context budget]` marker;
+  - strictly clamps the complete prompt to `CONTEXT_TOKEN_BUDGET` characters
+    (4 chars/token) while preserving the fixed preamble.
+- Routed classic manual prompts through the bounded helper:
+  - `generate_edit_operations`: fixed schema/safety instructions plus weighted
+    task summary, project, target path, target content (highest weight so
+    exact edit text stays available), findings, instructions, and proposed
+    solution;
+  - `propose_solution`: bounded structured context, dedicated
+    validation/verification evidence section for correction attempts, and
+    bounded assembled context, with mode/safety preamble preserved;
+  - `investigate_error`: bounded task summary and traceback sections.
+- Nodes resolve the active context budget dynamically so config overrides and
+  node-level test overrides are honored.
+- Addressed finding F-011 and added ADR-012.
+- Updated README, `docs/architecture.md`, `FINDINGS.md`, `PROGRESS.md`,
+  `TEST_MATRIX.md`, and `SESSION_HANDOFF.md`.
 
 ## Files changed
 
 Modified:
-- `src/coding_agent/graph/nodes.py`
+- `src/coding_agent/context/compaction.py`
 - `src/coding_agent/context/__init__.py`
+- `src/coding_agent/graph/nodes.py`
 - `README.md`
 - `docs/architecture.md`
 - `docs/workflow-reliability/ARCHITECTURE_DECISIONS.md`
@@ -50,20 +46,20 @@ Modified:
 - `docs/workflow-reliability/SESSION_HANDOFF.md`
 
 Created:
-- `tests/test_mention_resolution.py`
+- `tests/test_prompt_bounds.py` (7 tests)
 
-No earlier task files were reverted; T-007 was not started.
+No earlier task files were reverted.
 
 ## Tests executed and actual results
 
-1. `uv run python -m unittest tests.test_mention_resolution -v`
-   - **OK — Ran 3 tests in 0.393s.**
+1. `uv run python -m unittest tests.test_prompt_bounds -v`
+   - **OK — Ran 7 tests in 0.036s.**
 2. Combined targeted run:
-   `uv run python -m unittest tests.test_agent_modes tests.test_mention_resolution tests.test_context tests.test_context_engineering tests.test_target_file_extraction tests.test_task_state_reset tests.test_observability tests.test_workflow_outcomes tests.test_validation_loop tests.test_verification tests.test_cli_loop tests.test_architecture tests.test_event_logging tests.test_conversation_routing tests.test_file_safety -v`
-   - **OK — Ran 154 tests in 20.701s (skipped=2).**
+   `uv run python -m unittest tests.test_agent_modes tests.test_prompt_bounds tests.test_llm_output tests.test_permission_engine tests.test_validation_loop tests.test_verification tests.test_workflow_outcomes tests.test_context tests.test_context_engineering tests.test_agent_loop tests.test_conversation_routing tests.test_llm_retries tests.test_llm_tools tests.test_task_state_reset tests.test_observability tests.test_cli_loop tests.test_architecture`
+   - **OK — Ran 179 tests in 13.910s.**
 3. `uv run python -m unittest discover -s tests`
-   - **Ran 381 tests in 191.191s — FAILED (failures=5, skipped=2)**;
-     374 passed.
+   - **Ran 388 tests in 106.781s — FAILED (failures=5, skipped=2)**;
+     381 passed.
    - The 5 failures are only the pre-existing `tests/test_ui.py` baseline
      failures (`test_composer_rows_are_responsive_and_capped`,
      `test_composer_window_stays_content_sized_and_centered`,
@@ -75,15 +71,12 @@ No earlier task files were reverted; T-007 was not started.
 ## Remaining issues / follow-ups
 
 - Pre-existing `tests/test_ui.py` console/terminal-width failures (5) in this
-  non-console environment; unrelated to T-006, not addressed.
+  non-console environment; unrelated to T-007, not addressed.
 - Existing custom-order global prompt-mode pollution: running CLI/observability
   suites before `test_agent_modes` in a custom order can fail mode tests; full
   discover order is unaffected. Targeted runs place `test_agent_modes` first.
-- Open finding for the next task:
-  - F-011 (unbounded classic proposal/operation-generation prompt) → T-007
+- No open findings or planned tasks remain in the workflow reliability plan.
 
 ## Next task
 
-**T-007 — Bound classic proposal and operation-generation prompts**
-(`PENDING`). Do not start it in the T-006 session. Review
-`IMPLEMENTATION_PLAN.md` and `FINDINGS.md` before beginning in a new session.
+None. `IMPLEMENTATION_PLAN.md` tasks T-001 through T-007 are all `DONE`.

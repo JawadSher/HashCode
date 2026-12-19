@@ -59,7 +59,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Project discovery (languages, frameworks, package managers, important directories, test/build commands, Git status)
 - Relevant-code retrieval (symbol search, small code sections, imports/local dependencies) instead of dumping the project
 - Project instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`) and `@file` mentions in context
-- Token-budgeted context assembly with conversation compaction and tool-output management
+- Token-budgeted context assembly with conversation compaction, tool-output management, and bounded classic proposal/operation-generation prompts
 - Automatic investigation of the complete target file
 - Strict approved-project path boundaries, including traversal and symlink/junction escape prevention
 - Targeted text, line, insertion, and file creation operations
@@ -692,6 +692,7 @@ Context is assembled by [context/](/D:/Coding-Agent/src/coding_agent/context) wi
 - **Relevant code retrieval** (`retrieval.py`): extracts symbols and paths from the request, searches source files, returns small code sections with imports and definitions, and follows a few local dependencies instead of reading every file.
 - **Mentions and bounded assembly** (`__init__.py`): resolves `@path` mentions against the resolved project directory (not launch cwd) inside the project boundary (secret files are skipped), adds the rolling task summary, target file content, config files, retrieved code, and research results, then truncates to the token budget.
 - **Context management** (`compaction.py`): tracks estimated context tokens, bounds large tool outputs, and summarizes older agent-loop interactions when the conversation approaches the budget. Compaction preserves the system prompt, the original user request, recent tool turns, user constraints, inspected/changed files, pending operations, approval decisions, test results, and execution status.
+- **Bounded manual prompts** (`compaction.py`): `assemble_bounded_prompt()` combines fixed instructions with weighted sections, truncates oversized sections individually with an explicit marker, and clamps the complete prompt to the token budget. Classic proposal, operation-generation, and error-investigation prompts use it; exact target content is weighted highest for operation generation, and correction/verification evidence is preserved for retry proposals.
 
 `inspect_project` stores the discovered profile and retrieved code on `AgentState`; the dynamic loop and proposal flow include this summary in their prompts. Final reports and events log the estimated context size and compaction count.
 

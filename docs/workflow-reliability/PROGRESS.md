@@ -12,7 +12,7 @@ Last updated: 2026-12-19
 | T-004 | Session-safe event logging and non-fatal diagnostics | `DONE` | 2026-12-18 | Kept shared `events.jsonl` append-only with `run_id`/`session_id` attribution, `run_started` markers, locked atomic line writes, hardened `read_events`, and first-failure stderr/status diagnostics. Added 7 tests; targeted 120 + packaging 6 passed; full suite 365 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-005 | Wire retry configuration and emit retry metadata | `DONE` | 2026-12-18 | Wired `MAX_RETRIES` into dynamic `AgentState.max_retries` and initial/CLI state defaults; added best-effort metadata-only `llm_retry`/`llm_retry_exhausted` events for transient provider retries and exhaustion. Added 6 tests; targeted 157 passed; full suite 371 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-006 | Resolve `@mentions` against the approved project directory | `DONE` | 2026-12-19 | Unified project-root resolution in `inspect_project`; target/mention extraction and `resolve_mentions` use the resolved project directory via `resolve_project_path`, preserving boundary/secret skips. Added 3 tests; targeted 154 passed; full suite 381 tests: 374 passed, same 5 baseline `test_ui` failures, 2 skipped. |
-| T-007 | Bound classic proposal and operation-generation prompts | `PENDING` | — | Depends on T-006. |
+| T-007 | Bound classic proposal and operation-generation prompts | `DONE` | 2026-12-19 | Added weighted `assemble_bounded_prompt()` and routed classic proposal, operation-generation, and error-investigation prompts through it; target content prioritized, correction evidence preserved, strict token clamp with markers. Added 7 tests; targeted 179 passed; full suite 388 tests: 381 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 
 ## Execution log
 
@@ -257,8 +257,48 @@ Last updated: 2026-12-19
 - Added ADR-011 and updated README, `docs/architecture.md`, `FINDINGS.md`
   mapping, `TEST_MATRIX.md`, `PROGRESS.md`, and `SESSION_HANDOFF.md`.
 
+### 2026-12-19 — T-007 (DONE)
+
+- Finding F-011 mapped to T-007 and completed.
+- Implementation completed:
+  - added `assemble_bounded_prompt()` in `context/compaction.py` (exported by
+    `context`) with weighted water-filling section allocation, per-section
+    explicit truncation markers, and strict final clamping to
+    `CONTEXT_TOKEN_BUDGET`;
+  - routed `generate_edit_operations`, `propose_solution`, and
+    `investigate_error` manual prompt assembly through the bounded helper;
+  - operation generation prioritizes current target content (highest weight)
+    so exact edit text stays available within the budget;
+  - retry proposals include a dedicated validation/verification evidence
+    section and preserve mode/safety preambles;
+  - nodes resolve the active budget dynamically from config or node overrides.
+- Added `tests/test_prompt_bounds.py` (7 tests):
+  - small prompts unchanged and weighted sections stay within budget with
+    markers;
+  - oversized operation-generation inputs stay within budget, mark truncation,
+    and preserve exact target content while scripted JSON operations still
+    parse and filter correctly;
+  - patched config budget is respected;
+  - oversized correction proposal stays bounded with correction evidence and
+    target content present;
+  - oversized traceback investigation stays bounded.
+- Verification:
+  - `uv run python -m unittest tests.test_prompt_bounds -v`: Ran 7 tests —
+    OK (0.036s).
+  - Combined targeted suites (`test_agent_modes`, `test_prompt_bounds`,
+    `test_llm_output`, `test_permission_engine`, `test_validation_loop`,
+    `test_verification`, `test_workflow_outcomes`, `test_context`,
+    `test_context_engineering`, `test_agent_loop`,
+    `test_conversation_routing`, `test_llm_retries`, `test_llm_tools`,
+    `test_task_state_reset`, `test_observability`, `test_cli_loop`,
+    `test_architecture`): Ran 179 tests in 13.910s — OK.
+  - `uv run python -m unittest discover -s tests`: Ran 388 tests in 106.781s —
+    FAILED (failures=5, skipped=2); 381 passed. The only 5 failures are the
+    same pre-existing `tests/test_ui.py` baseline failures; all non-UI suites
+    pass.
+- Added ADR-012 and updated README, `docs/architecture.md`, `FINDINGS.md`
+  mapping, `TEST_MATRIX.md`, `PROGRESS.md`, and `SESSION_HANDOFF.md`.
+
 ## Next task
 
-**T-007 — Bound classic proposal and operation-generation prompts** (`PENDING`).
-Do not start it in the T-006 session. Review `IMPLEMENTATION_PLAN.md` and
-`FINDINGS.md` (F-011) before beginning in a new session.
+No remaining planned tasks; T-001 through T-007 are `DONE`.

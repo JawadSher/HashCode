@@ -21,6 +21,7 @@ from ..tools import file_ops, project as project_tools
 from ..tools.path_utils import resolve_project_path
 from .compaction import (
     ContextCompaction,
+    assemble_bounded_prompt,
     compact_messages,
     context_usage,
     estimate_message_tokens,

@@ -333,10 +333,16 @@ session allowlist.
   boundary (secret files skipped), then the rolling task
   summary, target file, config files, retrieved code, and research results are
   packed within a token budget.
-- **Compaction** (`compaction.py`): estimates tokens and, near the budget,
-  summarizes older runtime turns while preserving the system prompt, original
-  request, recent turns, user constraints, inspected/changed files, pending
-  operations, approvals, tests, denials, and execution status.
+- **Compaction and bounded prompts** (`compaction.py`): estimates tokens and,
+  near the budget, summarizes older runtime turns while preserving the system
+  prompt, original request, recent turns, user constraints, inspected/changed
+  files, pending operations, approvals, tests, denials, and execution status.
+  `assemble_bounded_prompt()` also bounds manual classic prompts (proposal,
+  operation generation, and error investigation) by weighting sections,
+  marking truncated sections explicitly, and clamping the complete prompt to
+  `CONTEXT_TOKEN_BUDGET`; operation generation weights current target content
+  highest so exact edit text stays available, and retry proposals preserve
+  validation/verification evidence.
 
 ```mermaid
 flowchart LR
