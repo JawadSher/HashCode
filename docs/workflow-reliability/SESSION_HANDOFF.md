@@ -1,51 +1,48 @@
 # Session Handoff
 
-- Date: 2026-12-18
-- Completed task: **T-005 — Wire retry configuration and emit retry metadata**
+- Date: 2026-12-19
+- Completed task: **T-006 — Resolve `@mentions` against the approved project directory**
 - Task status: `DONE`
-- Next task ID (not started): **T-006**
+- Next task ID (not started): **T-007**
 
 ## Completed this session
 
-- Implemented only T-005 (findings F-006 and F-008); T-001 through T-004
-  remain `DONE`, T-006 and T-007 remain `PENDING`.
-- Wired `config.MAX_RETRIES` into effective task state:
-  - `AgentState.max_retries` now uses a dynamic default factory reading
-    `config.MAX_RETRIES` (default 5);
-  - `initial_task_state()` uses `config.MAX_RETRIES` unless an explicit
-    `max_retries` override is supplied;
-  - therefore CLI `create_initial_state()`, fresh `AgentState` instances, and
-    sub-task state reset all use the configured limit while preserving the
-    existing session-scoped `max_retries` behavior.
-- Added provider retry observability in `llm.py`:
-  - transient failures scheduled for retry emit `llm_retry` with metadata only
-    (`attempt`, `max_retries`, `delay`, `error_type` plus normal event
-    attribution);
-  - exhaustion emits `llm_retry_exhausted` (`attempt`, `max_retries`,
-    `error_type`) before reraising the original provider error;
-  - non-transient provider failures still raise immediately with no sleep and
-    no retry events;
-  - retry event emission goes through a best-effort helper that swallows event
-    hook failures, so logging cannot break retry success or replace the
-    original exhaustion exception.
-- Updated README event/retry documentation and added ADR-010.
-- Added `tests/test_llm_retries.py` (6 tests):
-  - config-driven `AgentState`, `initial_task_state`, and CLI initial-state
-    defaults, plus explicit override;
-  - transient retry success emits metadata-only events and omits prompt,
-    secret, and response content from the log;
-  - transient exhaustion emits per-retry and exhaustion events with exponential
-    delays and reraises the final provider error;
-  - non-transient error raises immediately without retry events;
-  - raising event hook never breaks retry success or exhaustion.
+- Implemented only T-006 (finding F-007); T-001 through T-005 remain
+  `DONE`, and T-007 remains `PENDING`.
+- Unified project-root resolution in `inspect_project`:
+  - an existing `state.project_directory` is treated as the approved root;
+  - otherwise the root is derived from an explicit target file (nearest
+    project marker or parent), an explicit target directory, or resolved cwd
+    only when no project target exists;
+  - target-file extraction, mention-based file discovery, and
+    `resolve_mentions()` all use that resolved project directory instead of
+    launch cwd.
+- Hardened mention and target extraction:
+  - `extract_mentioned_file()` resolves relative paths against the project
+    root, rejects traversal/outside paths, and skips secret files;
+  - `extract_target_file()` accepts an optional base directory;
+  - `resolve_mentions()` uses `resolve_project_path()` for boundary
+    enforcement, skips secret files, filters secret entries from directory
+    listings, and fixes the shadowed `project` tools module alias;
+  - target files outside the resolved root or pointing at secret paths are not
+    loaded into project context.
+- Updated README, `docs/architecture.md`, and added ADR-011.
+- Added `tests/test_mention_resolution.py` (3 tests):
+  - project directory outside launch cwd resolves `@file` mentions from the
+    target project and ignores launch-cwd decoys, traversal, secret, and
+    outside absolute mentions;
+  - explicit target file outside cwd resolves its project root and
+    `@mentions` from that target project;
+  - mention/target resolution preserves boundary and secret skips, including
+    directory-listing filtering and secret target-file rejection.
 
 ## Files changed
 
 Modified:
-- `src/coding_agent/config.py`
-- `src/coding_agent/state.py`
-- `src/coding_agent/llm.py`
+- `src/coding_agent/graph/nodes.py`
+- `src/coding_agent/context/__init__.py`
 - `README.md`
+- `docs/architecture.md`
 - `docs/workflow-reliability/ARCHITECTURE_DECISIONS.md`
 - `docs/workflow-reliability/FINDINGS.md`
 - `docs/workflow-reliability/PROGRESS.md`
@@ -53,23 +50,20 @@ Modified:
 - `docs/workflow-reliability/SESSION_HANDOFF.md`
 
 Created:
-- `tests/test_llm_retries.py`
+- `tests/test_mention_resolution.py`
 
-No earlier task files were reverted; T-006 was not started.
+No earlier task files were reverted; T-007 was not started.
 
 ## Tests executed and actual results
 
-1. `uv run python -m unittest tests.test_llm_retries -v`
-   - **OK — Ran 6 tests in 0.171s.**
-2. Affected-suite check:
-   `uv run python -m unittest tests.test_llm_output tests.test_llm_tools tests.test_task_state_reset tests.test_validation_loop tests.test_verification tests.test_observability tests.test_cli_loop -v`
-   - **OK — Ran 64 tests in 2.601s.**
-3. Combined targeted run (stable order):
-   `uv run python -m unittest tests.test_agent_modes tests.test_llm_retries tests.test_llm_output tests.test_llm_tools tests.test_task_state_reset tests.test_observability tests.test_workflow_outcomes tests.test_validation_loop tests.test_verification tests.test_cli_loop tests.test_architecture tests.test_event_logging tests.test_conversation_routing tests.test_file_safety`
-   - **OK — Ran 157 tests in 12.598s (skipped=2).**
-4. `uv run python -m unittest discover -s tests`
-   - **Ran 378 tests in 82.574s — FAILED (failures=5, skipped=2)**;
-     371 passed.
+1. `uv run python -m unittest tests.test_mention_resolution -v`
+   - **OK — Ran 3 tests in 0.393s.**
+2. Combined targeted run:
+   `uv run python -m unittest tests.test_agent_modes tests.test_mention_resolution tests.test_context tests.test_context_engineering tests.test_target_file_extraction tests.test_task_state_reset tests.test_observability tests.test_workflow_outcomes tests.test_validation_loop tests.test_verification tests.test_cli_loop tests.test_architecture tests.test_event_logging tests.test_conversation_routing tests.test_file_safety -v`
+   - **OK — Ran 154 tests in 20.701s (skipped=2).**
+3. `uv run python -m unittest discover -s tests`
+   - **Ran 381 tests in 191.191s — FAILED (failures=5, skipped=2)**;
+     374 passed.
    - The 5 failures are only the pre-existing `tests/test_ui.py` baseline
      failures (`test_composer_rows_are_responsive_and_capped`,
      `test_composer_window_stays_content_sized_and_centered`,
@@ -81,17 +75,15 @@ No earlier task files were reverted; T-006 was not started.
 ## Remaining issues / follow-ups
 
 - Pre-existing `tests/test_ui.py` console/terminal-width failures (5) in this
-  non-console environment; unrelated to T-005, not addressed.
+  non-console environment; unrelated to T-006, not addressed.
 - Existing custom-order global prompt-mode pollution: running CLI/observability
   suites before `test_agent_modes` in a custom order can fail mode tests; full
-  discover order is unaffected. The final combined targeted run placed
-  `test_agent_modes` first.
-- Open findings for later tasks:
-  - F-007 (`@mention` base dir) → T-006
-  - F-011 (unbounded operation prompt) → T-007
+  discover order is unaffected. Targeted runs place `test_agent_modes` first.
+- Open finding for the next task:
+  - F-011 (unbounded classic proposal/operation-generation prompt) → T-007
 
 ## Next task
 
-**T-006 — Resolve `@mentions` against the approved project directory** (`PENDING`).
-Do not start it in the T-005 session. Review `IMPLEMENTATION_PLAN.md` and
-`FINDINGS.md` before beginning in a new session.
+**T-007 — Bound classic proposal and operation-generation prompts**
+(`PENDING`). Do not start it in the T-006 session. Review
+`IMPLEMENTATION_PLAN.md` and `FINDINGS.md` before beginning in a new session.

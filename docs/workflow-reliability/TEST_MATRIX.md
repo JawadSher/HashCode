@@ -1,10 +1,44 @@
 # Test Matrix
 
-Last updated: 2026-12-18 (after T-005)
+Last updated: 2026-12-19 (after T-006)
 
 ## Latest execution results
 
-### Full suite (T-005, latest)
+### Full suite (T-006, latest)
+
+Command:
+
+```bash
+uv run python -m unittest discover -s tests
+```
+
+Result: **Ran 381 tests in 191.191s — FAILED (failures=5, skipped=2)**.
+374 tests passed. The only 5 failures are the same pre-existing
+`tests/test_ui.py` baseline failures:
+
+- `PromptTests.test_composer_rows_are_responsive_and_capped`
+- `PromptTests.test_composer_window_stays_content_sized_and_centered`
+- `PromptTests.test_main_composer_frame_and_slash_completion`
+- `PromptTests.test_terminal_enter_submits_and_control_enter_inserts_newline`
+- `RenderTests.test_header_shows_exit_options_and_commands`
+
+All non-UI suites pass, including the 3 new tests in
+`tests/test_mention_resolution.py`.
+
+### Targeted checks (T-006)
+
+- `uv run python -m unittest tests.test_mention_resolution -v` → **OK**
+  (3 tests, 0.393s).
+- Combined targeted run of `tests.test_agent_modes`,
+  `tests.test_mention_resolution`, `tests.test_context`,
+  `tests.test_context_engineering`, `tests.test_target_file_extraction`,
+  `tests.test_task_state_reset`, `tests.test_observability`,
+  `tests.test_workflow_outcomes`, `tests.test_validation_loop`,
+  `tests.test_verification`, `tests.test_cli_loop`, `tests.test_architecture`,
+  `tests.test_event_logging`, `tests.test_conversation_routing`, and
+  `tests.test_file_safety` → **OK** (154 tests, 20.701s, 2 skipped).
+
+### Full suite (T-005, historical)
 
 Command:
 
@@ -267,6 +301,14 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T5-04 | Non-transient provider error raises immediately with no sleep or retry events | `LLMRetryMetadataTests::test_non_transient_error_raises_immediately_without_retry_events` | One provider call; no sleep; no `llm_retry*` events; original error raised | Pass |
 | T5-05 | Retry event hook failure never breaks retry success or exhaustion | `LLMRetryMetadataTests::test_retry_event_hook_failure_never_breaks_success_or_exhaustion` | Success after transient and exhaustion reraising both proceed when event hook raises | Pass |
 
+## T-006 behavior coverage (new/changed)
+
+| ID | Behavior / requirement | Test location | Expected | Status |
+|---|---|---|---|---|
+| T6-01 | Pre-resolved project directory outside launch cwd resolves `@file` mentions from the project root, ignoring launch-cwd decoys and traversal/secret/outside mentions | `tests/test_mention_resolution.py::ProjectMentionResolutionTests::test_mentions_resolve_from_project_dir_not_launch_cwd` | Project dir, current file, mentioned files, and snippets use target project only; decoys/secrets/outside content absent | Pass |
+| T6-02 | Explicit target file outside launch cwd derives the target project root and resolves `@mentions` against it | `ProjectMentionResolutionTests::test_explicit_target_file_outside_cwd_resolves_project_mentions` | Project root and mention content come from target project; launch-cwd decoy absent | Pass |
+| T6-03 | Mention resolution and target extraction enforce project boundary and secret skips, including directory listings and secret target files | `ProjectMentionResolutionTests::test_mentions_and_target_extraction_keep_boundary_and_secret_skips` | Only in-project non-secret notes loaded; traversal/outside/secret content excluded; list hides secret entries; secret target not loaded | Pass |
+
 ## Future task coverage (planned)
 
 | Task | Required new tests | Status |
@@ -275,5 +317,5 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T-003 | Multi-sub-task stale `dependency_info`/target_file regression; session-wide fields preserved | `DONE` (T3-01 through T3-07) |
 | T-004 | Concurrent/session event retention; read-only log failure non-fatal diagnostic | `DONE` (T4-01 through T4-08) |
 | T-005 | `MAX_RETRIES` wiring; LLM retry metadata events on transient success/exhaustion | `DONE` (T5-01 through T5-05) |
-| T-006 | Mentions resolved from different cwd against target project; boundary/secret skips | `PENDING` |
+| T-006 | Mentions resolved from different cwd against target project; boundary/secret skips | `DONE` (T6-01 through T6-03) |
 | T-007 | Oversized inputs to operation-generation prompt stay within budget with truncation marker | `PENDING` |

@@ -166,3 +166,29 @@ Status legend: `Accepted`, `Proposed`, `Superseded`.
   validation retry limit. Retry delays, eventual success, and exhaustion are
   observable without recording prompts, responses, or provider error text, and
   event-hook failures never break the LLM call path.
+
+## ADR-011 — Mentions resolve against the resolved project directory
+
+- **Status:** Accepted (2026-12-19, Task T-006)
+- **Context:** `inspect_project` resolved natural-language file mentions with
+  `extract_mentioned_file(..., Path.cwd())`, while project discovery and
+  `resolve_mentions()` used the resolved `project_dir`. Depending on whether a
+  target file, directory, or explicit `project_directory` supplied the root,
+  the same request could resolve mentions against launch cwd, miss files in an
+  external target project, or find a same-named decoy in cwd. The context
+  module also shadowed the `project` tools module, so directory mentions were
+  broken.
+- **Decision:** `inspect_project` determines one resolved project directory
+  before mention resolution: an existing `state.project_directory` is
+  authoritative; otherwise it derives the root from an explicit target file
+  (nearest project marker or file parent) or target directory, falling back to
+  the resolved launch directory only when no project target exists. Target-file
+  extraction, mention-based file discovery, and `resolve_mentions()` all use
+  that root. Mention paths are resolved through `resolve_project_path()`,
+  project-escaping traversal/symlink paths and secret files are skipped, target
+  files are validated against the same root, and directory listings exclude
+  secret entries.
+- **Consequences:** Requests launched from a different cwd resolve `@file`
+  mentions consistently against the target project, while relative traversal,
+  outside absolute paths, and secret-file paths remain excluded from target
+  content and mention context.

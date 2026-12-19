@@ -1,6 +1,6 @@
 # Progress
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 ## Task status
 
@@ -11,7 +11,7 @@ Last updated: 2026-12-18
 | T-003 | Reset per-task workflow state safely between sub-tasks | `DONE` | 2026-12-18 | Centralized task defaults/reset in `state.py`; CLI and `prepare_next_task` now share model-derived defaults; clears `dependency_info`/`target_file` and all other per-task fields while preserving documented session fields. Added 7 tests; full suite 358 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-004 | Session-safe event logging and non-fatal diagnostics | `DONE` | 2026-12-18 | Kept shared `events.jsonl` append-only with `run_id`/`session_id` attribution, `run_started` markers, locked atomic line writes, hardened `read_events`, and first-failure stderr/status diagnostics. Added 7 tests; targeted 120 + packaging 6 passed; full suite 365 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-005 | Wire retry configuration and emit retry metadata | `DONE` | 2026-12-18 | Wired `MAX_RETRIES` into dynamic `AgentState.max_retries` and initial/CLI state defaults; added best-effort metadata-only `llm_retry`/`llm_retry_exhausted` events for transient provider retries and exhaustion. Added 6 tests; targeted 157 passed; full suite 371 passed, same 5 baseline `test_ui` failures, 2 skipped. |
-| T-006 | Resolve `@mentions` against the approved project directory | `PENDING` | — | Depends on T-005. |
+| T-006 | Resolve `@mentions` against the approved project directory | `DONE` | 2026-12-19 | Unified project-root resolution in `inspect_project`; target/mention extraction and `resolve_mentions` use the resolved project directory via `resolve_project_path`, preserving boundary/secret skips. Added 3 tests; targeted 154 passed; full suite 381 tests: 374 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-007 | Bound classic proposal and operation-generation prompts | `PENDING` | — | Depends on T-006. |
 
 ## Execution log
@@ -214,7 +214,51 @@ Last updated: 2026-12-18
 - Added ADR-010 and updated README, `FINDINGS.md` mapping, `TEST_MATRIX.md`,
   `PROGRESS.md`, and `SESSION_HANDOFF.md`.
 
+### 2026-12-19 — T-006 (DONE)
+
+- Finding F-007 mapped to T-006 and completed.
+- Implementation completed:
+  - unified project-root resolution in `inspect_project`: an existing
+    `state.project_directory` is authoritative; otherwise the root is derived
+    from an explicit target file (nearest project marker or file parent) or
+    target directory, falling back to resolved cwd only when no project target
+    exists;
+  - all target-file/mention extraction now resolves against that resolved
+    project directory instead of `Path.cwd()`, including traceback, quoted
+    target, and natural-language filename paths;
+  - `extract_target_file` accepts an optional base and `extract_mentioned_file`
+    enforces root containment and secret-file skips;
+  - `resolve_mentions` now uses shared `resolve_project_path` boundary checks,
+    rejects secret files, filters secret entries from directory listings, and
+    fixes the shadowed `project` module alias;
+  - target files discovered outside the resolved root or pointing at secret
+    paths are not loaded into context.
+- Tests added in `tests/test_mention_resolution.py` (3 tests):
+  - pre-resolved temp project outside cwd resolves `@file` mentions from the
+    project directory and ignores launch-cwd decoys, traversal, secret, and
+    outside absolute mentions;
+  - explicit target file outside cwd resolves its project root and `@mentions`
+    from the target project;
+  - mention resolution and target extraction preserve boundary/secret skips,
+    including directory-listing secret filtering and secret target-file skips.
+- Verification:
+  - `uv run python -m unittest tests.test_mention_resolution -v`: Ran 3 tests —
+    OK (0.393s).
+  - Combined targeted suites (`test_agent_modes`, `test_mention_resolution`,
+    `test_context`, `test_context_engineering`, `test_target_file_extraction`,
+    `test_task_state_reset`, `test_observability`, `test_workflow_outcomes`,
+    `test_validation_loop`, `test_verification`, `test_cli_loop`,
+    `test_architecture`, `test_event_logging`, `test_conversation_routing`,
+    `test_file_safety`): Ran 154 tests in 20.701s — OK (skipped=2).
+  - `uv run python -m unittest discover -s tests`: Ran 381 tests in 191.191s —
+    FAILED (failures=5, skipped=2); 374 passed. The only 5 failures are the
+    same pre-existing `tests/test_ui.py` baseline failures; all non-UI suites
+    pass.
+- Added ADR-011 and updated README, `docs/architecture.md`, `FINDINGS.md`
+  mapping, `TEST_MATRIX.md`, `PROGRESS.md`, and `SESSION_HANDOFF.md`.
+
 ## Next task
 
-**T-006 — Resolve @mentions against the approved project directory** (`PENDING`).
-Do not start it in the T-005 session.
+**T-007 — Bound classic proposal and operation-generation prompts** (`PENDING`).
+Do not start it in the T-006 session. Review `IMPLEMENTATION_PLAN.md` and
+`FINDINGS.md` (F-011) before beginning in a new session.

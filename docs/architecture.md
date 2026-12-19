@@ -329,7 +329,8 @@ session allowlist.
   searches source files, returns small sections with imports and definitions,
   and follows a few local dependencies.
 - **Mentions and assembly** (`__init__.py`): `@path` mentions are resolved
-  inside the project boundary (secret files skipped), then the rolling task
+  against the resolved project directory (never launch cwd) inside the project
+  boundary (secret files skipped), then the rolling task
   summary, target file, config files, retrieved code, and research results are
   packed within a token budget.
 - **Compaction** (`compaction.py`): estimates tokens and, near the budget,

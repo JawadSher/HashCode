@@ -36,7 +36,7 @@
 | F-003 | T-003 (centralized per-task reset) | `DONE` (see `PROGRESS.md`) |
 | F-002, F-009 | T-004 (append-only run-attributed event log and non-fatal diagnostics) | `DONE` (see `PROGRESS.md`) |
 | F-006, F-008 | T-005 (config-derived task retry limit and metadata-only LLM retry events) | `DONE` (see `PROGRESS.md`) |
-| F-007 | T-006 | `PENDING` |
+| F-007 | T-006 | `DONE` (see `PROGRESS.md`) |
 | F-011 | T-007 | `PENDING` |
 
 ## Weaknesses noted but not yet converted to findings

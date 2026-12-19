@@ -17,7 +17,8 @@ from typing import Any
 
 from ..config import CONTEXT_TOKEN_BUDGET
 from ..permissions import is_secret_path
-from ..tools import file_ops, project
+from ..tools import file_ops, project as project_tools
+from ..tools.path_utils import resolve_project_path
 from .compaction import (
     ContextCompaction,
     compact_messages,
@@ -71,18 +72,15 @@ def resolve_mentions(text: str, project_dir: str | Path) -> list[dict[str, Any]]
     are skipped so a mention cannot bypass the permission engine.
     """
     try:
-        root = Path(project_dir).resolve()
-    except OSError:
+        root = Path(project_dir).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return []
+    if not root.is_dir():
         return []
     resolved: list[dict[str, Any]] = []
     for mention in extract_mentions(text):
-        candidate = Path(mention)
-        if not candidate.is_absolute():
-            candidate = root / candidate
-        try:
-            candidate = candidate.resolve()
-            candidate.relative_to(root)
-        except OSError, ValueError:
+        candidate, error = resolve_project_path(mention, root)
+        if error or candidate is None:
             continue
         if is_secret_path(candidate):
             continue
@@ -97,11 +95,12 @@ def resolve_mentions(text: str, project_dir: str | Path) -> list[dict[str, Any]]
                     }
                 )
         elif candidate.is_dir():
-            listing = project.list_directory(candidate)
+            listing = project_tools.list_directory(candidate, base=root)
             if not listing.get("error"):
                 entries = "\n".join(
                     f"- {entry['name']} ({entry['type']})"
                     for entry in listing.get("entries", [])
+                    if not is_secret_path(candidate / entry["name"])
                 )
                 resolved.append(
                     {"path": str(candidate), "kind": "directory", "content": entries}

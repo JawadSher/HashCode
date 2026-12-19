@@ -35,6 +35,7 @@ from ..permissions import (
     DENY,
     ApprovalRequest,
     PermissionPolicy,
+    is_secret_path,
 )
 from ..runtime.agent_loop import AgentLoopStatus, run_agent_loop
 from ..state import (
@@ -556,8 +557,20 @@ def split_task_request(text: str) -> list[str]:
     return tasks or [normalized]
 
 
-def extract_target_file(text: str) -> Path | None:
-    """Extract an existing file path from raw terminal or traceback text."""
+def extract_target_file(
+    text: str, base: str | Path | None = None
+) -> Path | None:
+    """Extract an existing file path from raw terminal or traceback text.
+
+    Relative paths resolve against ``base`` when provided, otherwise the
+    current working directory.
+    """
+    root: Path | None = None
+    if base is not None:
+        try:
+            root = Path(base).expanduser().resolve()
+        except (OSError, RuntimeError):
+            root = None
     candidates: list[str] = []
 
     for match in re.findall(r'"([^"]+\.[A-Za-z0-9]+)"', text):
@@ -577,20 +590,55 @@ def extract_target_file(text: str) -> Path | None:
 
     for candidate in candidates:
         normalized = candidate.strip().rstrip(".,;:")
-        path = Path(normalized)
-        if path.is_file():
-            return path.resolve()
+        path = Path(normalized).expanduser()
+        if not path.is_absolute() and root is not None:
+            path = root / path
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_file():
+            return resolved
 
     direct = text.strip().strip("\"'")
-    direct_path = Path(direct)
-    if direct_path.is_file():
-        return direct_path.resolve()
+    if not direct:
+        return None
+    direct_path = Path(direct).expanduser()
+    if not direct_path.is_absolute() and root is not None:
+        direct_path = root / direct_path
+    try:
+        direct_resolved = direct_path.resolve()
+    except (OSError, RuntimeError):
+        return None
+    if direct_resolved.is_file():
+        return direct_resolved
 
     return None
 
 
 def extract_mentioned_file(text: str, project_root: Path) -> Path | None:
-    """Resolve an existing relative or named file mentioned in natural language."""
+    """Resolve an existing project file mentioned in natural language.
+
+    Relative mentions always resolve against ``project_root`` rather than the
+    process working directory. Paths escaping the project boundary and secret
+    files are skipped.
+    """
+    try:
+        root = Path(project_root).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    if not root.is_dir():
+        return None
+
+    def _validated_file(candidate: str) -> Path | None:
+        cleaned = candidate.strip().strip("\"'").rstrip(".,;:")
+        if not cleaned:
+            return None
+        resolved, error = resolve_project_path(cleaned, root)
+        if error or resolved is None or is_secret_path(resolved):
+            return None
+        return resolved if resolved.is_file() else None
+
     candidates: list[str] = []
 
     for match in re.findall(
@@ -601,69 +649,133 @@ def extract_mentioned_file(text: str, project_root: Path) -> Path | None:
         candidates.append(match)
 
     for candidate in candidates:
-        normalized = (
-            candidate.replace("/", "\\") if "\\" not in candidate else candidate
-        )
-        relative = Path(normalized)
-        possible = project_root / relative
-        if possible.is_file():
-            return possible.resolve()
+        resolved = _validated_file(candidate)
+        if resolved is not None:
+            return resolved
 
-        for match in project_root.rglob(relative.name):
-            if match.is_file():
-                return match.resolve()
+        cleaned = candidate.strip().strip("\"'").rstrip(".,;:")
+        raw_path = Path(cleaned)
+        if (
+            raw_path.is_absolute()
+            or ".." in raw_path.parts
+            or len(raw_path.parts) != 1
+        ):
+            continue
+        name = raw_path.name
+        if not name:
+            continue
+        for match in root.rglob(name):
+            resolved, error = resolve_project_path(match, root)
+            if error or resolved is None or is_secret_path(resolved):
+                continue
+            if resolved.is_file():
+                return resolved
 
     direct = text.strip().strip("\"'")
-    direct_path = Path(direct)
-    if direct_path.is_file():
-        return direct_path.resolve()
-
+    if direct:
+        return _validated_file(direct)
     return None
+
+
+_PROJECT_MARKERS = (
+    "pyproject.toml",
+    "package.json",
+    "requirements.txt",
+    ".git",
+)
+
+
+def _resolved_directory(path: str | Path | None) -> Path | None:
+    """Return a resolved existing directory, or ``None`` when unavailable."""
+    if not path:
+        return None
+    try:
+        candidate = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    return candidate if candidate.is_dir() else None
+
+
+def _project_root_for_file(file_path: Path) -> Path:
+    """Find the nearest project root marker above a resolved target file."""
+    try:
+        resolved = file_path.expanduser().resolve()
+    except (OSError, RuntimeError):
+        resolved = file_path
+    current = resolved.parent
+    while current != current.parent:
+        if any((current / marker).exists() for marker in _PROJECT_MARKERS):
+            return current
+        current = current.parent
+    return resolved.parent
+
+
+def _validated_project_file(path: Path | None, project_dir: Path) -> Path | None:
+    """Bound a target file to the project root and skip secret paths."""
+    if path is None:
+        return None
+    resolved, error = resolve_project_path(path, project_dir)
+    if error or resolved is None or is_secret_path(resolved):
+        return None
+    return resolved if resolved.is_file() else None
 
 
 def inspect_project(state: AgentState) -> AgentState:
     """Explore the project structure and gather dependency/config information."""
     status("Inspecting project context", "running")
     target = state.user_request
-    target_path = Path(target)
+    launch_dir = Path.cwd()
+    approved_dir = _resolved_directory(state.project_directory)
+    base_dir = approved_dir or launch_dir
+
+    target_text = target.strip().strip("\"'")
+    target_path = Path(target_text).expanduser() if target_text else Path(".")
+    if not target_path.is_absolute():
+        target_path = base_dir / target_path
+    try:
+        target_path = target_path.resolve()
+    except (OSError, RuntimeError):
+        pass
+
     traceback_match = re.search(r'File "([^"]+)", line ', target)
-    traceback_file = (
-        Path(traceback_match.group(1)).resolve() if traceback_match else None
-    )
+    traceback_file: Path | None = None
+    if traceback_match:
+        candidate = Path(traceback_match.group(1)).expanduser()
+        if not candidate.is_absolute():
+            candidate = base_dir / candidate
+        try:
+            candidate = candidate.resolve()
+        except (OSError, RuntimeError):
+            pass
+        if candidate.is_file():
+            traceback_file = candidate
     if not (traceback_file and traceback_file.is_file()):
-        traceback_file = extract_target_file(target)
-    if not (traceback_file and traceback_file.is_file()):
-        traceback_file = extract_mentioned_file(target, Path.cwd())
+        traceback_file = extract_target_file(target, base=base_dir)
+
+    # Determine the resolved project directory before resolving mentions.
+    if approved_dir is not None:
+        project_dir_path = approved_dir
+    elif traceback_file and traceback_file.is_file():
+        project_dir_path = _project_root_for_file(traceback_file)
+    elif target_path.is_dir():
+        project_dir_path = target_path
+    elif target_path.is_file():
+        project_dir_path = _project_root_for_file(target_path)
+    else:
+        project_dir_path = _resolved_directory(launch_dir) or launch_dir
+
+    traceback_file = _validated_project_file(traceback_file, project_dir_path)
+    if traceback_file is None:
+        traceback_file = extract_mentioned_file(target, project_dir_path)
 
     if traceback_file and traceback_file.is_file():
         state.current_file = str(traceback_file)
     elif target_path.is_file():
-        state.current_file = str(target_path.resolve())
+        direct_target = _validated_project_file(target_path, project_dir_path)
+        if direct_target is not None:
+            state.current_file = str(direct_target)
 
-    # Determine the project directory to inspect.
-    if traceback_file and traceback_file.is_file():
-        project_dir = str(traceback_file.parent)
-        current = traceback_file.parent
-        while current != current.parent:
-            if any(
-                (current / marker).exists()
-                for marker in (
-                    "pyproject.toml",
-                    "package.json",
-                    "requirements.txt",
-                    ".git",
-                )
-            ):
-                project_dir = str(current)
-                break
-            current = current.parent
-    elif Path(target).is_dir():
-        project_dir = str(Path(target).resolve())
-    elif Path(target).is_file():
-        project_dir = str(Path(target).resolve().parent)
-    else:
-        project_dir = str(Path.cwd())
-
+    project_dir = str(project_dir_path)
     state.project_directory = project_dir
 
     profile = discover_project(project_dir, current_file=state.current_file)
