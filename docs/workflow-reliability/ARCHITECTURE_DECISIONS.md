@@ -143,3 +143,26 @@ Status legend: `Accepted`, `Proposed`, `Superseded`.
   attributable; earlier runs are preserved until an operator archives or
   removes the file. A read-only or unavailable log location does not crash the
   agent, and operators receive one clear warning per process.
+
+## ADR-010 — Retry limits come from config and provider retries emit metadata
+
+- **Status:** Accepted (2026-12-18, Task T-005)
+- **Context:** `config.MAX_RETRIES` was unused while `AgentState.max_retries`
+  and CLI initial state hardcoded 5, so changing the configured limit had no
+  effect. The LLM client also retried transient provider failures silently, so
+  the event log could not distinguish a delayed success from a first-try
+  success or show why a request exhausted retries.
+- **Decision:** `config.MAX_RETRIES` (default 5) is the single source for the
+  `AgentState.max_retries` default and `initial_task_state()` unless an
+  explicit override is passed. `LLM_MAX_RETRIES` and `LLM_RETRY_BASE_DELAY`
+  remain a separate provider-failure retry policy. Before each transient
+  backoff, `_create_with_retry()` emits a metadata-only `llm_retry` event
+  (`attempt`, `max_retries`, `delay`, `error_type`); before reraising an
+  exhausted transient failure it emits `llm_retry_exhausted` (`attempt`,
+  `max_retries`, `error_type`). Non-transient errors raise immediately without
+  retry events. Event emission is wrapped so logging failures cannot interrupt
+  or replace the provider result or exception.
+- **Consequences:** Changing `MAX_RETRIES` changes the effective per-task
+  validation retry limit. Retry delays, eventual success, and exhaustion are
+  observable without recording prompts, responses, or provider error text, and
+  event-hook failures never break the LLM call path.

@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from . import config
+
 
 class AgentLoopOutcome(StrEnum):
     """Control-flow outcome of the graph's dynamic agent-loop node."""
@@ -182,7 +184,10 @@ class AgentState(BaseModel):
     retry_count: int = Field(
         default=0, description="Number of fix-and-validate attempts"
     )
-    max_retries: int = Field(default=5, description="Maximum allowed retry attempts")
+    max_retries: int = Field(
+        default_factory=lambda: config.MAX_RETRIES,
+        description="Maximum allowed retry attempts",
+    )
 
     # Execution status
     execution_status: str = Field(
@@ -303,7 +308,7 @@ def initial_task_state(
     *,
     agent_mode: str = "build",
     permission_mode: str = "ask",
-    max_retries: int = 5,
+    max_retries: int | None = None,
 ) -> dict[str, Any]:
     """Build the initial state dictionary from the authoritative model defaults.
 
@@ -313,7 +318,7 @@ def initial_task_state(
     state = AgentState(
         agent_mode=agent_mode,
         permission_mode=permission_mode,
-        max_retries=max_retries,
+        max_retries=config.MAX_RETRIES if max_retries is None else max_retries,
     )
     return {
         name: getattr(state, name)

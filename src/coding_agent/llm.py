@@ -8,8 +8,17 @@ from typing import Any
 from groq import Groq
 
 from .config import GROQ_API_KEY, GROQ_MODEL, LLM_MAX_RETRIES, LLM_RETRY_BASE_DELAY
+from .events import emit_event
 from .tool_calls import normalize_raw_arguments, parse_tool_arguments
 from .tools.registry import ToolRegistry, validate_schema_arguments
+
+
+def _emit_retry_metadata(event_type: str, **fields: Any) -> None:
+    """Record retry metadata without ever interrupting the LLM call path."""
+    try:
+        emit_event(event_type, **fields)
+    except Exception:  # noqa: BLE001 - observability must never break retries
+        pass
 
 
 def _extract_tool_schemas(
@@ -128,9 +137,25 @@ class LLMClient:
                 return self._client.chat.completions.create(**kwargs)
             except Exception as exc:  # noqa: BLE001
                 attempt += 1
-                if attempt > LLM_MAX_RETRIES or not _is_transient(exc):
+                if not _is_transient(exc):
                     raise
-                time.sleep(LLM_RETRY_BASE_DELAY * (2 ** (attempt - 1)))
+                if attempt > LLM_MAX_RETRIES:
+                    _emit_retry_metadata(
+                        "llm_retry_exhausted",
+                        attempt=attempt,
+                        max_retries=LLM_MAX_RETRIES,
+                        error_type=type(exc).__name__,
+                    )
+                    raise
+                delay = LLM_RETRY_BASE_DELAY * (2 ** (attempt - 1))
+                _emit_retry_metadata(
+                    "llm_retry",
+                    attempt=attempt,
+                    max_retries=LLM_MAX_RETRIES,
+                    delay=delay,
+                    error_type=type(exc).__name__,
+                )
+                time.sleep(delay)
 
     def chat(
         self,

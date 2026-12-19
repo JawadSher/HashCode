@@ -707,7 +707,7 @@ The lifecycle is covered end to end:
 | Request routed by intent | `request_intent` |
 | Direct conversational reply | `direct_response`, `direct_response_error` |
 | Project context loaded | `project_context_loaded` |
-| LLM request / response | `llm_request`, `llm_response`, `llm_error` |
+| LLM request / response | `llm_request`, `llm_retry`, `llm_retry_exhausted`, `llm_response`, `llm_error` |
 | Tool selected | `tool_selected` (plus the legacy `tool_call`) |
 | Arguments validated | `arguments_validated`, `tool_call_invalid` |
 | Permission decision | `permission_decision` |
@@ -1023,13 +1023,15 @@ Hard security denials (project boundary, secret files, protected paths, dangerou
 
 ## Retry Behavior
 
-The fix-and-validation loop is limited to five attempts:
+The fix-and-validation loop is limited by `MAX_RETRIES` (default 5), which initializes each task's `max_retries`:
 
 - Successful validation ends the workflow.
 - Failed validation increments the retry counter.
 - Identical operations are avoided where possible.
 - Repeated web searches are not performed for information already retrieved.
 - Reaching the limit produces a final report instead of continuing indefinitely.
+
+Transient Groq provider failures are retried with exponential backoff by the LLM client. Each scheduled retry emits a metadata-only `llm_retry` event (attempt, delay, error type), and exhaustion emits `llm_retry_exhausted`; prompts, responses, and provider error messages are never logged. Non-transient provider errors raise immediately without retrying.
 
 ---
 

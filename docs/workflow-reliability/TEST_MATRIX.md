@@ -1,10 +1,46 @@
 # Test Matrix
 
-Last updated: 2026-12-18 (after T-004)
+Last updated: 2026-12-18 (after T-005)
 
 ## Latest execution results
 
-### Full suite (T-004, latest)
+### Full suite (T-005, latest)
+
+Command:
+
+```bash
+uv run python -m unittest discover -s tests
+```
+
+Result: **Ran 378 tests in 82.574s — FAILED (failures=5, skipped=2)**.
+371 tests passed. The only 5 failures are the same pre-existing
+`tests/test_ui.py` baseline failures:
+
+- `PromptTests.test_composer_rows_are_responsive_and_capped`
+- `PromptTests.test_composer_window_stays_content_sized_and_centered`
+- `PromptTests.test_main_composer_frame_and_slash_completion`
+- `PromptTests.test_terminal_enter_submits_and_control_enter_inserts_newline`
+- `RenderTests.test_header_shows_exit_options_and_commands`
+
+All non-UI suites pass, including the 6 new tests in
+`tests/test_llm_retries.py`.
+
+### Targeted checks (T-005)
+
+- `uv run python -m unittest tests.test_llm_retries -v` → **OK**
+  (6 tests, 0.171s).
+- Combined targeted run of `tests.test_agent_modes`,
+  `tests.test_llm_retries`, `tests.test_llm_output`,
+  `tests.test_llm_tools`, `tests.test_task_state_reset`,
+  `tests.test_observability`, `tests.test_workflow_outcomes`,
+  `tests.test_validation_loop`, `tests.test_verification`,
+  `tests.test_cli_loop`, `tests.test_architecture`,
+  `tests.test_event_logging`, `tests.test_conversation_routing`, and
+  `tests.test_file_safety` → **OK** (157 tests, 12.598s, 2 skipped).
+  (`test_agent_modes` was run first because the known pre-existing global
+  prompt-mode pollution otherwise affects custom test order.)
+
+### Full suite (T-004, historical)
 
 Command:
 
@@ -26,7 +62,7 @@ All non-UI suites pass, including the 7 new tests in
 `tests/test_event_logging.py` and the updated installed-startup check in
 `tests/test_packaging.py`.
 
-### Targeted checks (T-004)
+### Targeted checks (T-004, historical)
 
 - `uv run python -m unittest tests.test_event_logging tests.test_observability -v`
   → **OK** (15 tests, 3.758s).
@@ -221,6 +257,16 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T4-07 | Successful logging leaves diagnostic status empty | `SessionSafeEventLogTests::test_successful_logging_leaves_diagnostic_status_empty` | Log created and `last_logging_error()` remains `None` | Pass |
 | T4-08 | Installed CLI startup produces parseable attributed JSONL and no logging warning | `tests/test_packaging.py::InstalledToolTests::test_installed_version_help_and_startup_from_any_directory` | `events.jsonl` contains objects with `type` and `run_id`; stderr has no logging warning | Pass |
 
+## T-005 behavior coverage (new/changed)
+
+| ID | Behavior / requirement | Test location | Expected | Status |
+|---|---|---|---|---|
+| T5-01 | `MAX_RETRIES` drives `AgentState.max_retries`, `initial_task_state()`, and CLI initial state; explicit override wins | `tests/test_llm_retries.py::RetryConfigurationTests::test_config_max_retries_drives_state_defaults_and_initial_state`, `...::test_explicit_initial_state_max_retries_override_is_respected` | Default 5; patched config value flows to all defaults; explicit `max_retries=7` retained | Pass |
+| T5-02 | Transient retry success emits metadata-only retry event and returns recovered response | `LLMRetryMetadataTests::test_transient_retry_success_emits_metadata_without_prompt_or_secret` | One `llm_retry` with attempt/max/delay/error_type and run_id; no prompt, secret, or response body in log | Pass |
+| T5-03 | Transient exhaustion retries with exponential delays, emits retry and exhaustion metadata, reraises provider error | `LLMRetryMetadataTests::test_transient_retry_exhaustion_emits_attempts_and_reraises_provider_error` | 3 calls for max 2; delays [0.5, 1.0]; attempts [1, 2]; one `llm_retry_exhausted` attempt 3; same final error raised | Pass |
+| T5-04 | Non-transient provider error raises immediately with no sleep or retry events | `LLMRetryMetadataTests::test_non_transient_error_raises_immediately_without_retry_events` | One provider call; no sleep; no `llm_retry*` events; original error raised | Pass |
+| T5-05 | Retry event hook failure never breaks retry success or exhaustion | `LLMRetryMetadataTests::test_retry_event_hook_failure_never_breaks_success_or_exhaustion` | Success after transient and exhaustion reraising both proceed when event hook raises | Pass |
+
 ## Future task coverage (planned)
 
 | Task | Required new tests | Status |
@@ -228,6 +274,6 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T-002 | Explicit route per loop/proposal/apply outcome; no extra solution/edit LLM calls after stopped loop with no changes; all modes | `DONE` (T2-01 through T2-17) |
 | T-003 | Multi-sub-task stale `dependency_info`/target_file regression; session-wide fields preserved | `DONE` (T3-01 through T3-07) |
 | T-004 | Concurrent/session event retention; read-only log failure non-fatal diagnostic | `DONE` (T4-01 through T4-08) |
-| T-005 | `MAX_RETRIES` wiring; LLM retry metadata events on transient success/exhaustion | `PENDING` |
+| T-005 | `MAX_RETRIES` wiring; LLM retry metadata events on transient success/exhaustion | `DONE` (T5-01 through T5-05) |
 | T-006 | Mentions resolved from different cwd against target project; boundary/secret skips | `PENDING` |
 | T-007 | Oversized inputs to operation-generation prompt stay within budget with truncation marker | `PENDING` |

@@ -10,7 +10,7 @@ Last updated: 2026-12-18
 | T-002 | Explicit workflow outcomes and bounded loop fallback | `DONE` | 2026-12-18 | Added typed loop/proposal/apply outcomes; routed every outcome without parsing display status; stopped no-change loops terminate without proposal/edit LLM calls and stopped changed loops validate. Targeted 153 tests passed; full suite 353 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-003 | Reset per-task workflow state safely between sub-tasks | `DONE` | 2026-12-18 | Centralized task defaults/reset in `state.py`; CLI and `prepare_next_task` now share model-derived defaults; clears `dependency_info`/`target_file` and all other per-task fields while preserving documented session fields. Added 7 tests; full suite 358 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-004 | Session-safe event logging and non-fatal diagnostics | `DONE` | 2026-12-18 | Kept shared `events.jsonl` append-only with `run_id`/`session_id` attribution, `run_started` markers, locked atomic line writes, hardened `read_events`, and first-failure stderr/status diagnostics. Added 7 tests; targeted 120 + packaging 6 passed; full suite 365 passed, same 5 baseline `test_ui` failures, 2 skipped. |
-| T-005 | Wire retry configuration and emit retry metadata | `PENDING` | — | Depends on T-004. |
+| T-005 | Wire retry configuration and emit retry metadata | `DONE` | 2026-12-18 | Wired `MAX_RETRIES` into dynamic `AgentState.max_retries` and initial/CLI state defaults; added best-effort metadata-only `llm_retry`/`llm_retry_exhausted` events for transient provider retries and exhaustion. Added 6 tests; targeted 157 passed; full suite 371 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-006 | Resolve `@mentions` against the approved project directory | `PENDING` | — | Depends on T-005. |
 | T-007 | Bound classic proposal and operation-generation prompts | `PENDING` | — | Depends on T-006. |
 
@@ -172,7 +172,49 @@ Last updated: 2026-12-18
 - Added ADR-009 and updated README, `FINDINGS.md` mapping, `TEST_MATRIX.md`,
   `PROGRESS.md`, and `SESSION_HANDOFF.md`.
 
+### 2026-12-18 — T-005 (DONE)
+
+- Findings F-006 and F-008 mapped to T-005 and completed.
+- Implementation completed:
+  - wired `config.MAX_RETRIES` into `AgentState.max_retries` via a dynamic
+    default factory and into `initial_task_state()` unless an explicit override
+    is supplied, so CLI initial state and per-task state use the configured
+    limit (default 5);
+  - added metadata-only provider retry events in `llm.py`: `llm_retry`
+    (`attempt`, `max_retries`, `delay`, `error_type`) before each transient
+    backoff and `llm_retry_exhausted` (`attempt`, `max_retries`, `error_type`)
+    before reraising an exhausted transient failure; non-transient errors
+    still raise immediately with no sleep or retry event;
+  - wrapped retry event emission in a best-effort helper so failures in the
+    event hook can never break the LLM call path or replace the provider
+    exception;
+  - updated README event/retry documentation and added ADR-010.
+- Tests added in `tests/test_llm_retries.py` (6 tests):
+  - `MAX_RETRIES` drives `AgentState`, `initial_task_state()`, and CLI
+    `create_initial_state()`, with explicit overrides respected;
+  - transient retry success emits only retry metadata (no prompt, secret, or
+    response body) and returns the recovered response;
+  - transient exhaustion retries with exponential delays, emits each
+    `llm_retry` plus `llm_retry_exhausted`, and reraises the provider error;
+  - non-transient errors raise immediately with no retry events;
+  - an exception-raising event hook does not break retry success or exhaustion.
+- Verification:
+  - `uv run python -m unittest tests.test_llm_retries -v`: Ran 6 tests — OK
+    (0.171s).
+  - Combined targeted suites (`test_agent_modes`, `test_llm_retries`,
+    `test_llm_output`, `test_llm_tools`, `test_task_state_reset`,
+    `test_observability`, `test_workflow_outcomes`, `test_validation_loop`,
+    `test_verification`, `test_cli_loop`, `test_architecture`,
+    `test_event_logging`, `test_conversation_routing`, `test_file_safety`):
+    Ran 157 tests in 12.598s — OK (skipped=2).
+  - `uv run python -m unittest discover -s tests`: Ran 378 tests in 82.574s —
+    FAILED (failures=5, skipped=2); 371 passed. The only 5 failures are the
+    same pre-existing `tests/test_ui.py` baseline failures; all non-UI suites
+    pass.
+- Added ADR-010 and updated README, `FINDINGS.md` mapping, `TEST_MATRIX.md`,
+  `PROGRESS.md`, and `SESSION_HANDOFF.md`.
+
 ## Next task
 
-**T-005 — Wire retry configuration and emit retry metadata** (`PENDING`).
-Do not start it in the T-004 session.
+**T-006 — Resolve @mentions against the approved project directory** (`PENDING`).
+Do not start it in the T-005 session.
