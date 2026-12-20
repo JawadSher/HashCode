@@ -54,7 +54,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Centralized permission and approval engine (`permissions/`: `allow` / `ask` / `deny` decisions, `ask` / `auto` / `readonly` modes, configurable rules, secret-file and protected-path denials, saved rules, session approvals)
 - Agent modes (`build` / `plan` / `explore` / `review`) enforced in the permission engine and runtime, with mode-specific tool surfaces and read-only restrictions
 - Centralized tool registry with JSON schemas, permission categories, risk classifications, and functional tool groups for all 29 tools
-- Dynamic LLM tool-loop with schema validation, permission gating, and a curated 13-tool starter set (including read-only Git inspection)
+- Dynamic LLM tool-loop with schema validation, permission gating, and metadata-derived per-mode tool surfaces (Build offers 23 safe read/edit/validation tools; destructive, deletion, and web tools stay unoffered by default)
 - Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
 - Project discovery (languages, frameworks, package managers, important directories, test/build commands, Git status)
 - Relevant-code retrieval (symbol search, small code sections, imports/local dependencies) instead of dumping the project
@@ -628,7 +628,7 @@ Agent modes are a separate, higher-level capability control from permission mode
 
 | Agent mode | Purpose | Tool surface and restrictions |
 |---|---|---|
-| `build` (default) | Implement features and modify code | Full starter tool set; writes, deletions, and commands follow the permission policy |
+| `build` (default) | Implement features and modify code | 23-tool policy-derived surface: safe read, search, inspection, static-check, and precise edit tools; writes and commands follow the permission policy. Deletion tools, `git_restore`, and `tavily_search` are registered but unoffered by default (policy-gated/opt-in) |
 | `plan` | Analyze a task and produce an implementation plan | Read, search, dependency/structure inspection, and static syntax checks only; no file changes, destructive actions, or command execution |
 | `explore` | Understand a project or investigate code | Strictly read-only project structure, file reading, search, and static checks; no writes or execution |
 | `review` | Review changes and identify bugs/security problems | Read-only tools plus `run_tests` and `run_command` limited to safe validation commands (tests, linters, type checks, and read-only Git commands such as `git diff` / `git status`); no automatic modifications |
@@ -657,7 +657,7 @@ The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtim
 - `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, executes authorized tools through the registry, and forwards the normalized result to the model.
 - `session.py` — per-run conversation, counters, repeated-call detection, and change tracking.
 
-The model is offered a curated 13-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `create_file`, `replace_text`, `run_tests`, `run_command`) in Build mode. Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode, and the runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation. If it completes with a final answer and no file changes in Build mode, the graph shows that answer directly instead of spending extra LLM calls on the proposal/approval stages. If the loop stops at a safeguard (step limit, doom loop, malformed output) or the mode is non-build, the classic proposal/approval flow remains the fallback. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
+The model is offered a metadata-derived per-mode tool surface in Build mode: 23 safe read, search, inspection, static-check, and precise edit tools (`list_directory`, `find_files`, `get_project_structure`, `get_file_metadata`, `read_file`, `read_file_lines`, `search_in_file`, `search_project`, `find_function_or_class`, `detect_language`, `validate_syntax`, `check_python_syntax`, `check_source_syntax`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `run_command`, `run_tests`, `replace_text`, `replace_lines`, `insert_lines`, `create_file`). Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode. Destruction/deletion tools, `git_restore`, and `tavily_search` are registered but unoffered by default (policy-gated/opt-in). The runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation. If it completes with a final answer and no file changes in Build mode, the graph shows that answer directly instead of spending extra LLM calls on the proposal/approval stages. If the loop stops at a safeguard (step limit, doom loop, malformed output) or the mode is non-build, the classic proposal/approval flow remains the fallback. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
 
 ### File Safety, Encoding, and Rollback
 
@@ -936,9 +936,9 @@ Do not store PyPI tokens in repository secrets, do not add `push`/`pull_request`
 
 ### Dynamic Loop Starter Set
 
-Exposed to the LLM in the dynamic runtime: `list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `create_file`, `replace_text`, `run_tests`, `run_command`. `git_restore` is registered and approval-gated but intentionally excluded from the default starter set.
+Build-mode dynamic loop surface (metadata-derived, 23 tools): `list_directory`, `find_files`, `get_project_structure`, `get_file_metadata`, `read_file`, `read_file_lines`, `search_in_file`, `search_project`, `find_function_or_class`, `detect_language`, `validate_syntax`, `check_python_syntax`, `check_source_syntax`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `run_command`, `run_tests`, `replace_text`, `replace_lines`, `insert_lines`, `create_file`. Destructive/deletion tools, `git_restore`, and `tavily_search` are registered but unoffered by default; Plan, Explore, and Review modes expose their own read-only/safe surfaces.
 
-Tools are categorized so the model can choose a category before a specific tool:
+Tools are categorized so the model can choose a category before a specific tool. Not every registered tool is offered to the model in every mode: Build offers the safe read/edit/validation/git tools above; destructive/deletion tools, `git_restore`, and `tavily_search` are registered but unoffered by default.
 
 | Category | Tools |
 |---|---|
@@ -1010,7 +1010,7 @@ Git tools validate paths through the approved project root, reject `.git` intern
 
 1. Implement a handler under `tools/` (return a dict; resolve path arguments with `resolve_project_path`).
 2. Register a `ToolSpec` in `_build_registry()` in `tools/registry.py` with a unique name, description, JSON schema, category, permission, risk, handler, and `read_only`.
-3. Expose it to the model through `STARTER_TOOL_NAMES` (Build) and/or the mode tool lists in `modes.py`.
+3. Expose it to the model by registering it with the right category/permission so it is derived into `STARTER_TOOL_NAMES` (Build surface, resolved lazily from `modes.BUILD_TOOL_NAMES`) and/or the mode tool lists in `modes.py`. Destructive/deletion tools, `git_restore`, and `tavily_search` stay unoffered by default.
 4. Add registry, runtime, and safety tests.
 
 Full walkthrough with code: [docs/architecture.md §10](docs/architecture.md#10-how-to-add-a-new-tool).

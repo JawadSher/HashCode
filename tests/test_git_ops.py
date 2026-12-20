@@ -65,6 +65,28 @@ def _policy(answer: str = "yes", seen: list[str] | None = None) -> PermissionPol
     return PermissionPolicy(mode="auto", input_fn=input_fn)
 
 
+def _opt_in_git_restore():
+    """Patch helper: treat ``git_restore`` as explicitly opted-in/offered.
+
+    ``git_restore`` is registered and policy-gated but unoffered in every
+    default mode, so the runtime rejects it before permissions. The two
+    runtime tests below exercise the approval/preview/journal behavior of
+    the opt-in execution path; the default-mode denial is covered by
+    ``test_runtime_git_restore_is_unoffered_by_default``.
+    """
+    from coding_agent.modes import mode_offers_tool as real_mode_offers_tool
+
+    def offers(mode_name, tool_name):
+        if tool_name == "git_restore":
+            return True, ""
+        return real_mode_offers_tool(mode_name, tool_name)
+
+    return patch(
+        "coding_agent.runtime.tool_executor.mode_offers_tool",
+        offers,
+    )
+
+
 @unittest.skipUnless(_GIT, "git executable is not available")
 class GitOpsTests(unittest.TestCase):
     def test_git_status_reports_clean_and_dirty_working_trees(self) -> None:
@@ -369,6 +391,29 @@ class RuntimeGitInspectionTests(unittest.TestCase):
             self.assertIn("working tree clean", session.git_status_summary)
             self.assertTrue((repo / "new.py").is_file())
 
+    def test_runtime_git_restore_is_unoffered_by_default(self) -> None:
+        """The runtime rejects ``git_restore`` before approvals or handlers."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = _create_repo(Path(temp_dir))
+            session = AgentSession(project_dir=repo)
+            prompts: list[str] = []
+
+            denied = execute_tool_call(
+                ToolCall(id="1", name="git_restore", arguments={"path": "app.py"}),
+                registry=REGISTRY,
+                policy=_policy(seen=prompts),
+                project_dir=temp_dir,
+                session=session,
+            )
+
+            self.assertTrue(denied["denied"])
+            self.assertEqual(denied["rule"], "agent_mode")
+            self.assertEqual(denied["error_type"], "mode_restricted")
+            self.assertIn("not offered", denied["error"])
+            self.assertEqual(prompts, [])
+            self.assertEqual(session.modified_files, [])
+            self.assertEqual((repo / "app.py").read_bytes(), b"VALUE = 1\n")
+
     def test_runtime_git_restore_shows_diff_preview_and_tracks_side_effect(
         self,
     ) -> None:
@@ -397,7 +442,10 @@ class RuntimeGitInspectionTests(unittest.TestCase):
 
             prompts: list[str] = []
             approve_policy = _policy(seen=prompts)
-            with redirect_stdout(io.StringIO()):
+            with (
+                _opt_in_git_restore(),
+                redirect_stdout(io.StringIO()),
+            ):
                 restored = execute_tool_call(
                     ToolCall(
                         id="2",
@@ -425,7 +473,10 @@ class RuntimeGitInspectionTests(unittest.TestCase):
             session = AgentSession(project_dir=repo)
             session.git_inspected = True
 
-            with redirect_stdout(io.StringIO()):
+            with (
+                _opt_in_git_restore(),
+                redirect_stdout(io.StringIO()),
+            ):
                 result = execute_tool_call(
                     ToolCall(
                         id="1",

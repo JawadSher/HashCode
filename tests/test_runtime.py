@@ -73,20 +73,39 @@ def _run_loop(
 
 
 class RegistryValidationTests(unittest.TestCase):
-    def test_starter_tool_set_is_curated(self) -> None:
+    def test_build_tool_set_is_curated_from_registry_metadata(self) -> None:
         tools = REGISTRY.openai_tools(names=STARTER_TOOL_NAMES)
         names = [tool["function"]["name"] for tool in tools]
         self.assertEqual(names, list(STARTER_TOOL_NAMES))
-        self.assertEqual(len(names), 13)
-        self.assertIn("read_file", names)
-        self.assertIn("create_file", names)
-        self.assertIn("run_tests", names)
-        self.assertIn("git_status", names)
-        self.assertIn("git_diff", names)
-        self.assertIn("git_log", names)
-        self.assertNotIn("delete_path", names)
-        self.assertNotIn("replace_lines", names)
-        self.assertNotIn("git_restore", names)
+        self.assertEqual(len(names), 23)
+        for expected in (
+            "read_file",
+            "read_file_lines",
+            "search_in_file",
+            "find_files",
+            "get_file_metadata",
+            "detect_language",
+            "validate_syntax",
+            "check_python_syntax",
+            "check_source_syntax",
+            "create_file",
+            "replace_lines",
+            "insert_lines",
+            "run_tests",
+            "git_status",
+            "git_diff",
+            "git_log",
+        ):
+            self.assertIn(expected, names)
+        for excluded in (
+            "preview_delete",
+            "delete_file",
+            "delete_directory",
+            "delete_path",
+            "git_restore",
+            "tavily_search",
+        ):
+            self.assertNotIn(excluded, names)
 
     def test_validate_arguments_reports_schema_violations(self) -> None:
         spec = REGISTRY.get("read_file")

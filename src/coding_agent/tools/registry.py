@@ -76,24 +76,9 @@ CATEGORY_DESCRIPTIONS: dict[str, str] = {
     CATEGORY_GENERAL: "uncategorized tools",
 }
 
-# Curated starter set exposed to the dynamic LLM tool loop. The registry still
-# knows every tool; keeping the LLM-facing surface small makes tool selection
-# more reliable and keeps destructive operations out of the autonomous loop.
-STARTER_TOOL_NAMES: tuple[str, ...] = (
-    "list_directory",
-    "get_project_structure",
-    "read_file",
-    "search_project",
-    "find_function_or_class",
-    "get_file_diff",
-    "git_status",
-    "git_diff",
-    "git_log",
-    "create_file",
-    "replace_text",
-    "run_tests",
-    "run_command",
-)
+# Mode-specific offered/allowed tool surfaces are derived from the ToolSpec
+# metadata above in ``coding_agent.modes``. The old ``STARTER_TOOL_NAMES`` name
+# is resolved lazily below to the derived Build surface for compatibility.
 
 
 @dataclass(frozen=True)
@@ -593,7 +578,11 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="read_file",
-            description="Read the complete contents of a file.",
+            description=(
+                "Read the complete contents of a file. Use for small files or "
+                "when the whole file is needed; use read_file_lines for a "
+                "specific line range in a large file."
+            ),
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
             category=CATEGORY_FILES,
             permission=PERMISSION_READ,
@@ -605,7 +594,11 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="read_file_lines",
-            description="Read a specific range of lines (1-based, inclusive) from a file.",
+            description=(
+                "Read a specific inclusive 1-based line range from a single "
+                "file. Use for targeted sections of large files; use read_file "
+                "for the complete file."
+            ),
             parameters=_schema(
                 {
                     "path": _PATH_PROP,
@@ -625,7 +618,11 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="search_in_file",
-            description="Search for a word or phrase in a file, returning matching lines.",
+            description=(
+                "Search within one known file for a word or phrase, returning "
+                "matching lines. Use search_project to find which files "
+                "contain a term."
+            ),
             parameters=_schema(
                 {"path": _PATH_PROP, "query": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "query"],
@@ -640,7 +637,12 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="search_project",
-            description="Search for a word or phrase across all text files in a directory tree.",
+            description=(
+                "Search for a word or phrase across all text files in a "
+                "directory tree, returning matching file locations. Use to "
+                "locate files; use search_in_file to inspect matches within "
+                "one known file."
+            ),
             parameters=_schema(
                 {"path": _PATH_PROP, "query": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "query"],
@@ -672,7 +674,11 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="detect_language",
-            description="Detect a source language from a file extension or shebang.",
+            description=(
+                "Detect a source language from a file extension or shebang. "
+                "Use to choose language-specific inspection; this does not "
+                "validate syntax."
+            ),
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
             category=CATEGORY_VALIDATION,
             permission=PERMISSION_READ,
@@ -687,7 +693,12 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="validate_syntax",
-            description="Validate syntax of proposed content for a file before writing.",
+            description=(
+                "Validate syntax of proposed in-memory content for a path "
+                "before writing, without modifying the file. Use to pre-check "
+                "replacement content; use check_python_syntax or "
+                "check_source_syntax to check an existing project file."
+            ),
             parameters=_schema(
                 {"path": _PATH_PROP, "content": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "content"],
@@ -702,7 +713,12 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="check_python_syntax",
-            description="Check Python syntax of a file by compiling it.",
+            description=(
+                "Check an existing file's Python syntax by compiling it "
+                "(read-only). Use for Python files; use check_source_syntax "
+                "for other supported languages, or validate_syntax for "
+                "proposed content."
+            ),
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
             category=CATEGORY_VALIDATION,
             permission=PERMISSION_READ,
@@ -714,7 +730,12 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="check_source_syntax",
-            description="Check syntax for supported source languages.",
+            description=(
+                "Check syntax of an existing file for supported source "
+                "languages (read-only). Use for non-Python or multi-language "
+                "files; use check_python_syntax for Python or "
+                "validate_syntax for proposed content."
+            ),
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
             category=CATEGORY_VALIDATION,
             permission=PERMISSION_READ,
@@ -726,7 +747,11 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="get_file_diff",
-            description="Generate a unified diff between current and proposed content without writing.",
+            description=(
+                "Generate a unified diff between current and proposed content "
+                "without writing. Use to preview edits; use git_diff for "
+                "working-tree Git changes."
+            ),
             parameters=_schema(
                 {
                     "path": _PATH_PROP,
@@ -776,7 +801,8 @@ def _build_registry() -> ToolRegistry:
             name="git_diff",
             description=(
                 "Inspect the Git diff of the project or one project file "
-                "(read-only, shows existing user changes)."
+                "(read-only, shows existing user changes). Use get_file_diff "
+                "to preview proposed content before writing."
             ),
             parameters=_schema(
                 {
@@ -853,7 +879,10 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="tavily_search",
-            description="Perform a focused web search using Tavily.",
+            description=(
+                "Perform a focused web search using Tavily. Registered but "
+                "unoffered by default; opt-in only."
+            ),
             parameters=_schema(
                 {
                     "query": {"type": "string"},
@@ -903,7 +932,12 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="replace_text",
-            description="Replace exact text in a file (must appear exactly once by default).",
+            description=(
+                "Replace exact text in a file (must appear exactly once by "
+                "default). Use for targeted in-place replacements; use "
+                "replace_lines for a known line range or insert_lines to add "
+                "content without replacing."
+            ),
             parameters=_schema(
                 {
                     "path": _PATH_PROP,
@@ -925,7 +959,12 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="replace_lines",
-            description="Replace a range of lines (1-based, inclusive) with new content.",
+            description=(
+                "Replace an inclusive 1-based line range in a file with new "
+                "content. Use after read_file_lines when line numbers are "
+                "known; use replace_text for exact-match replacement or "
+                "insert_lines to add lines without replacing."
+            ),
             parameters=_schema(
                 {
                     "path": _PATH_PROP,
@@ -947,7 +986,11 @@ def _build_registry() -> ToolRegistry:
     add(
         ToolSpec(
             name="insert_lines",
-            description="Insert content before the given line (1-based).",
+            description=(
+                "Insert content before the given 1-based line in a file "
+                "without replacing existing lines. Use replace_lines to "
+                "replace a range or replace_text for exact-match replacement."
+            ),
             parameters=_schema(
                 {
                     "path": _PATH_PROP,
@@ -1038,3 +1081,12 @@ def _build_registry() -> ToolRegistry:
 
 
 REGISTRY = _build_registry()
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve the legacy starter-set name from the mode policy source."""
+    if name == "STARTER_TOOL_NAMES":
+        from ..modes import BUILD_TOOL_NAMES
+
+        return BUILD_TOOL_NAMES
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -26,7 +26,9 @@ from coding_agent.modes import (
     REVIEW,
     filter_tools_for_mode,
     get_mode,
+    mode_allows_tool,
     mode_allows_writes,
+    mode_offers_tool,
     mode_system_prompt,
     mode_tool_names,
     normalize_mode,
@@ -90,11 +92,74 @@ class AgentModeDefinitionTests(unittest.TestCase):
         for mode in (PLAN, EXPLORE, REVIEW):
             self.assertFalse(mode_allows_writes(mode))
 
-    def test_build_keeps_starter_tool_surface(self) -> None:
+    def test_build_offers_metadata_derived_tool_surface(self) -> None:
         self.assertEqual(mode_tool_names(BUILD), STARTER_TOOL_NAMES)
         all_tools = REGISTRY.openai_tools()
         filtered = filter_tools_for_mode(all_tools, BUILD)
-        self.assertEqual(_names(filtered), _names(all_tools))
+        self.assertEqual(_names(filtered), list(mode_tool_names(BUILD)))
+        offered = set(mode_tool_names(BUILD))
+        for name in (
+            "find_files",
+            "get_file_metadata",
+            "read_file_lines",
+            "search_in_file",
+            "detect_language",
+            "validate_syntax",
+            "check_python_syntax",
+            "check_source_syntax",
+            "replace_lines",
+            "insert_lines",
+            "replace_text",
+            "create_file",
+        ):
+            self.assertIn(name, offered)
+        for name in (
+            "preview_delete",
+            "delete_file",
+            "delete_directory",
+            "delete_path",
+            "git_restore",
+            "tavily_search",
+        ):
+            self.assertNotIn(name, offered)
+
+    def test_mode_surfaces_share_one_metadata_policy_source(self) -> None:
+        for mode_name in AGENT_MODES:
+            mode = get_mode(mode_name)
+            offered = mode_tool_names(mode_name)
+            self.assertEqual(offered, mode.offered_tools)
+            self.assertEqual(len(offered), len(set(offered)))
+            self.assertIsNotNone(mode.allowed_tools)
+            self.assertTrue(set(offered) <= set(mode.allowed_tools or ()))
+            offered_set = set(offered)
+            for spec in REGISTRY.all():
+                if spec.name in offered_set:
+                    allowed, reason = mode_allows_tool(
+                        mode_name,
+                        spec.name,
+                        permission=spec.permission,
+                        arguments={
+                            "path": "app.py",
+                            "command": "git status",
+                        },
+                        command_is_safe=True,
+                    )
+                    self.assertTrue(allowed, f"{mode_name}:{spec.name}: {reason}")
+                    self.assertTrue(mode_offers_tool(mode_name, spec.name)[0])
+                else:
+                    allowed, reason = mode_offers_tool(mode_name, spec.name)
+                    self.assertFalse(allowed, f"{mode_name}:{spec.name}")
+                    self.assertIn("not offered", reason)
+
+        self.assertEqual(
+            set(get_mode(BUILD).allowed_tools or ()),
+            set(REGISTRY.names()),
+        )
+        for mode_name in (PLAN, EXPLORE, REVIEW):
+            self.assertEqual(
+                set(get_mode(mode_name).allowed_tools or ()),
+                set(mode_tool_names(mode_name)),
+            )
 
     def test_non_build_modes_exclude_write_and_delete_tools(self) -> None:
         forbidden_read_only = {
@@ -114,6 +179,10 @@ class AgentModeDefinitionTests(unittest.TestCase):
 
         self.assertIn("read_file", mode_tool_names(PLAN))
         self.assertIn("get_project_structure", mode_tool_names(PLAN))
+        self.assertIn("read_file_lines", mode_tool_names(PLAN))
+        self.assertIn("search_in_file", mode_tool_names(PLAN))
+        self.assertIn("validate_syntax", mode_tool_names(PLAN))
+        self.assertNotIn("get_file_diff", mode_tool_names(EXPLORE))
         self.assertNotIn("run_tests", mode_tool_names(PLAN))
         self.assertNotIn("run_command", mode_tool_names(PLAN))
         self.assertNotIn("run_tests", mode_tool_names(EXPLORE))
@@ -121,6 +190,21 @@ class AgentModeDefinitionTests(unittest.TestCase):
         self.assertIn("run_tests", mode_tool_names(REVIEW))
         self.assertIn("run_command", mode_tool_names(REVIEW))
         self.assertIn("get_file_diff", mode_tool_names(REVIEW))
+
+        for mode in AGENT_MODES:
+            offered = set(mode_tool_names(mode))
+            self.assertFalse(
+                offered
+                & {
+                    "preview_delete",
+                    "delete_file",
+                    "delete_directory",
+                    "delete_path",
+                    "git_restore",
+                    "tavily_search",
+                },
+                mode,
+            )
 
     def test_filter_tools_for_mode_restricts_model_tool_definitions(self) -> None:
         all_tools = REGISTRY.openai_tools()
@@ -289,6 +373,14 @@ class AgentModePermissionTests(unittest.TestCase):
                 project_dir=temp_dir,
             )
             self.assertEqual(delete.decision, ASK)
+            for name in ("delete_path", "delete_directory", "git_restore"):
+                destructive = policy.evaluate(
+                    name,
+                    "destructive",
+                    {"path": "new.py"},
+                    project_dir=temp_dir,
+                )
+                self.assertEqual(destructive.decision, ASK, name)
 
             readonly = PermissionPolicy(mode="readonly", agent_mode=BUILD)
             denied = readonly.evaluate(
@@ -458,6 +550,159 @@ class AgentModeRuntimeTests(unittest.TestCase):
             )
             self.assertTrue(denied_by_policy["denied"])
             self.assertFalse(Path(temp_dir, "blocked.py").exists())
+
+    def test_runtime_rejects_every_unoffered_registered_tool_before_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for mode_name in AGENT_MODES:
+                policy = PermissionPolicy(mode="auto", agent_mode=mode_name)
+                session = AgentSession(project_dir=temp_dir, agent_mode=mode_name)
+                offered = set(mode_tool_names(mode_name))
+                with patch.object(REGISTRY, "execute") as execute:
+                    for spec in REGISTRY.all():
+                        if spec.name in offered:
+                            continue
+                        denied = self._call(
+                            spec.name,
+                            {},
+                            policy=policy,
+                            session=session,
+                            project_dir=temp_dir,
+                        )
+                        self.assertFalse(denied["success"], spec.name)
+                        self.assertTrue(denied["denied"], spec.name)
+                        self.assertEqual(denied["rule"], "agent_mode", spec.name)
+                        self.assertEqual(
+                            denied["error_type"], "mode_restricted", spec.name
+                        )
+                        self.assertIn("not offered", denied["error"], spec.name)
+                        self.assertEqual(denied["tool"], spec.name)
+                    execute.assert_not_called()
+                self.assertTrue(session.denials, mode_name)
+                self.assertTrue(
+                    all(
+                        "denied by agent mode" in entry
+                        for entry in session.denials
+                    ),
+                    session.denials,
+                )
+
+    def test_unoffered_destructive_and_opt_in_tools_cannot_bypass_mode(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir, "app.py")
+            target.write_text("VALUE = 1\n", encoding="utf-8")
+            prompts: list[str] = []
+
+            for name, arguments in (
+                ("delete_file", {"path": "app.py"}),
+                ("git_restore", {"path": "app.py"}),
+                ("tavily_search", {"query": "python docs"}),
+            ):
+                policy = PermissionPolicy(
+                    mode="auto",
+                    agent_mode=BUILD,
+                    input_fn=lambda prompt: prompts.append(prompt) or "yes",
+                    tool_overrides={name: "allow"},
+                    session_allowlist={name},
+                )
+                session = AgentSession(project_dir=temp_dir, agent_mode=BUILD)
+                denied = self._call(
+                    name,
+                    arguments,
+                    policy=policy,
+                    session=session,
+                    project_dir=temp_dir,
+                )
+                self.assertTrue(denied["denied"], name)
+                self.assertEqual(denied["rule"], "agent_mode", name)
+                self.assertEqual(denied["error_type"], "mode_restricted", name)
+                self.assertEqual(prompts, [], name)
+                self.assertEqual(session.modified_files, [], name)
+                self.assertEqual(session.deleted_paths, [], name)
+                self.assertTrue(target.is_file(), name)
+                self.assertEqual(target.read_text(encoding="utf-8"), "VALUE = 1\n")
+
+    def test_build_runtime_uses_line_search_validation_and_edit_tools(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir, "app.py")
+            target.write_text(
+                "def add(a, b):\n    return a + b\n", encoding="utf-8"
+            )
+            policy = PermissionPolicy(mode="auto", agent_mode=BUILD)
+            session = AgentSession(project_dir=temp_dir, agent_mode=BUILD)
+
+            read_calls = (
+                ("find_files", {"path": ".", "pattern": "*.py"}),
+                ("get_file_metadata", {"path": "app.py"}),
+                ("read_file_lines", {"path": "app.py", "start_line": 1, "end_line": 1}),
+                ("search_in_file", {"path": "app.py", "query": "return"}),
+                ("detect_language", {"path": "app.py"}),
+                (
+                    "validate_syntax",
+                    {"path": "app.py", "content": "def ok():\n    return 1\n"},
+                ),
+                ("check_python_syntax", {"path": "app.py"}),
+                ("check_source_syntax", {"path": "app.py"}),
+            )
+            results: dict[str, dict] = {}
+            for name, arguments in read_calls:
+                result = self._call(
+                    name,
+                    arguments,
+                    policy=policy,
+                    session=session,
+                    project_dir=temp_dir,
+                )
+                self.assertTrue(result["success"], (name, result))
+                results[name] = result["result"]
+
+            self.assertTrue(
+                any(str(path).endswith("app.py") for path in results["find_files"]["files"])
+            )
+            self.assertEqual(results["get_file_metadata"]["name"], "app.py")
+            self.assertEqual(results["read_file_lines"]["lines"], ["1:def add(a, b):"])
+            self.assertEqual(results["search_in_file"]["matches"][0]["line_number"], 2)
+            self.assertEqual(results["detect_language"]["language"], "python")
+            self.assertTrue(results["validate_syntax"]["valid"])
+            self.assertTrue(results["check_python_syntax"]["valid"])
+            self.assertTrue(results["check_source_syntax"]["valid"])
+
+            replaced = self._call(
+                "replace_lines",
+                {
+                    "path": "app.py",
+                    "start_line": 2,
+                    "end_line": 2,
+                    "new_content": "    return a * b\n",
+                },
+                policy=policy,
+                session=session,
+                project_dir=temp_dir,
+            )
+            self.assertTrue(replaced["success"], replaced)
+            self.assertIn(
+                "return a * b", target.read_text(encoding="utf-8")
+            )
+
+            inserted = self._call(
+                "insert_lines",
+                {
+                    "path": "app.py",
+                    "line_number": 1,
+                    "content": "# helper\n",
+                },
+                policy=policy,
+                session=session,
+                project_dir=temp_dir,
+            )
+            self.assertTrue(inserted["success"], inserted)
+            self.assertEqual(
+                target.read_text(encoding="utf-8"),
+                "# helper\ndef add(a, b):\n    return a * b\n",
+            )
 
     def test_agent_loop_filters_tools_and_syncs_mode(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

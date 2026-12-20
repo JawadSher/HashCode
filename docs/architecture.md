@@ -182,9 +182,13 @@ Registration validates definitions and rejects duplicate names.
 Unknown tools, malformed arguments, schema violations, handler exceptions, and
 oversized outputs all become this shape instead of crashing the caller.
 
-The curated `STARTER_TOOL_NAMES` (13 tools) is the default Build-mode model
-surface; destructive tools are deliberately excluded. `openai_tools(names=...)`
-and `openai_tools(categories=...)` keep the exposed surface small.
+Build-mode tool surface (`STARTER_TOOL_NAMES`, resolved lazily from
+`modes.BUILD_TOOL_NAMES`) is derived from registry `ToolSpec` metadata: 23 safe
+read, search, inspection, static-check, and precise-edit tools; destructive,
+deletion, `git_restore`, and `tavily_search` are registered but unoffered by
+default. Plan/Explore/Review surfaces are derived from the same metadata and
+stay read-only/safe. `openai_tools(names=...)` and `openai_tools(categories=...)`
+keep the exposed surface small.
 
 ---
 
@@ -470,9 +474,11 @@ order, reporting conflicts instead of overwriting later user edits.
    `approval_stage="..."` for anything that modifies or deletes state. Set
    `operation="..."` only if the tool backs a graph edit operation.
 
-3. **Expose it to the model** if appropriate: add it to `STARTER_TOOL_NAMES`
-   for Build, and/or to the read-only lists in `modes.py` (`_READ_TOOL_NAMES`,
-   `REVIEW_TOOL_NAMES`, ...).
+3. **Expose it to the model** if appropriate: register it with the right
+   category/permission so it is derived into `STARTER_TOOL_NAMES`
+   (`modes.BUILD_TOOL_NAMES`) for Build, and/or into `modes.PLAN_TOOL_NAMES`,
+   `modes.EXPLORE_TOOL_NAMES`, or `modes.REVIEW_TOOL_NAMES`. Destructive,
+   deletion, `git_restore`, and `tavily_search` stay unoffered by default.
 
 4. **Test it**: registry definition/schema tests in `tests/test_registry.py`,
    runtime permission/execution tests in `tests/test_runtime.py`, and safety

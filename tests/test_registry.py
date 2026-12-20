@@ -135,7 +135,7 @@ class RegistryTests(unittest.TestCase):
         for category in TOOL_CATEGORIES:
             self.assertTrue(REGISTRY.by_category(category), category)
 
-    def test_starter_tools_are_curated_and_have_no_destructive_tools(self) -> None:
+    def test_build_tools_are_curated_and_have_no_destructive_tools(self) -> None:
         starter = REGISTRY.select(STARTER_TOOL_NAMES)
         self.assertEqual([spec.name for spec in starter], list(STARTER_TOOL_NAMES))
         self.assertEqual(
@@ -145,6 +145,7 @@ class RegistryTests(unittest.TestCase):
                 "files",
                 "search",
                 "editing",
+                "validation",
                 "execution",
                 "git",
             },
@@ -152,6 +153,30 @@ class RegistryTests(unittest.TestCase):
         for spec in starter:
             self.assertNotEqual(spec.permission, "destructive", spec.name)
             self.assertNotEqual(spec.category, "deletion", spec.name)
+            self.assertNotEqual(spec.category, "web", spec.name)
+
+    def test_overlapping_tool_descriptions_disambiguate_usage(self) -> None:
+        def description(name: str) -> str:
+            return REGISTRY.get(name).description
+
+        self.assertIn("read_file_lines", description("read_file"))
+        self.assertIn("read_file", description("read_file_lines"))
+        self.assertIn("search_project", description("search_in_file"))
+        self.assertIn("search_in_file", description("search_project"))
+        self.assertIn("check_python_syntax", description("validate_syntax"))
+        self.assertIn("check_source_syntax", description("validate_syntax"))
+        self.assertIn("check_source_syntax", description("check_python_syntax"))
+        self.assertIn("validate_syntax", description("check_python_syntax"))
+        self.assertIn("check_python_syntax", description("check_source_syntax"))
+        self.assertIn("validate_syntax", description("check_source_syntax"))
+        self.assertIn("replace_lines", description("replace_text"))
+        self.assertIn("insert_lines", description("replace_text"))
+        self.assertIn("replace_text", description("replace_lines"))
+        self.assertIn("insert_lines", description("replace_lines"))
+        self.assertIn("replace_lines", description("insert_lines"))
+        self.assertIn("replace_text", description("insert_lines"))
+        self.assertIn("get_file_diff", description("git_diff"))
+        self.assertIn("git_diff", description("get_file_diff"))
 
     def test_openai_tools_filter_by_category_and_show_category(self) -> None:
         tools = REGISTRY.openai_tools(categories=[CATEGORY_EXECUTION])
@@ -174,7 +199,12 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("project (", catalog)
         self.assertIn("files (", catalog)
         self.assertIn("execution (", catalog)
-        self.assertIn("  - read_file: Read the complete contents of a file.", catalog)
+        self.assertIn(
+            "  - read_file: Read the complete contents of a file. Use for small "
+            "files or when the whole file is needed; use read_file_lines for a "
+            "specific line range in a large file.",
+            catalog,
+        )
         self.assertIn("  - run_tests:", catalog)
 
     def test_get_returns_a_registered_spec_and_none_for_unknown_tools(self) -> None:

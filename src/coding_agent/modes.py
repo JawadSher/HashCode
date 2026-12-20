@@ -18,7 +18,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .tools.registry import STARTER_TOOL_NAMES
+from .tools.registry import (
+    CATEGORY_DELETION,
+    CATEGORY_EDITING,
+    CATEGORY_FILES,
+    CATEGORY_GIT,
+    CATEGORY_PROJECT,
+    CATEGORY_SEARCH,
+    CATEGORY_VALIDATION,
+    CATEGORY_WEB,
+    PERMISSION_DESTRUCTIVE,
+    PERMISSION_EXECUTE,
+    PERMISSION_READ,
+    PERMISSION_WRITE,
+    REGISTRY,
+    TOOL_CATEGORIES,
+)
 
 BUILD = "build"
 PLAN = "plan"
@@ -27,48 +42,96 @@ REVIEW = "review"
 
 AGENT_MODES: tuple[str, ...] = (BUILD, PLAN, EXPLORE, REVIEW)
 
-# Read-only project/file/search/Git inspection tools shared by the non-build
-# modes.
-_READ_TOOL_NAMES: tuple[str, ...] = (
-    "list_directory",
-    "find_files",
-    "get_project_structure",
-    "get_file_metadata",
-    "read_file",
-    "read_file_lines",
-    "search_in_file",
-    "search_project",
-    "find_function_or_class",
-    "detect_language",
-    "git_status",
-    "git_diff",
-    "git_log",
+# Per-mode tool capabilities are derived from registry ToolSpec metadata
+# (category, permission, read_only) plus a small explicit policy for opt-in
+# tools and Review's safe execution surface. Both the model-facing
+# ``offered_tools`` and the permission-engine ``allowed_tools`` come from these
+# definitions so they cannot drift apart.
+_SAFE_READ_CATEGORIES: frozenset[str] = frozenset(
+    {
+        CATEGORY_PROJECT,
+        CATEGORY_FILES,
+        CATEGORY_SEARCH,
+        CATEGORY_VALIDATION,
+        CATEGORY_GIT,
+    }
 )
+_PREVIEW_READ_CATEGORIES: frozenset[str] = _SAFE_READ_CATEGORIES | {
+    CATEGORY_EDITING
+}
+_UNOFFERED_CATEGORIES: frozenset[str] = frozenset(
+    {CATEGORY_DELETION, CATEGORY_WEB}
+)
+_BUILD_OFFERED_PERMISSIONS: frozenset[str] = frozenset(
+    {PERMISSION_READ, PERMISSION_WRITE, PERMISSION_EXECUTE}
+)
+_ALL_PERMISSIONS: frozenset[str] = _BUILD_OFFERED_PERMISSIONS | {
+    PERMISSION_DESTRUCTIVE
+}
+_READ_ONLY_PERMISSIONS: frozenset[str] = frozenset({PERMISSION_READ})
+# Destructive and external tools stay registered and policy-gated/opt-in, but
+# are never part of a default model-facing surface.
+_OPT_IN_TOOL_NAMES: frozenset[str] = frozenset({"git_restore", "tavily_search"})
+# Review may execute only tests and safe validation commands. The command-level
+# safe restriction is enforced by ``mode_allows_tool``; metadata alone cannot
+# express that exception.
+_REVIEW_SAFE_EXECUTION_TOOLS: tuple[str, ...] = ("run_tests", "run_command")
 
-_STATIC_CHECK_TOOL_NAMES: tuple[str, ...] = (
-    "validate_syntax",
-    "check_python_syntax",
-    "check_source_syntax",
-)
 
-PLAN_TOOL_NAMES: tuple[str, ...] = (
-    *_READ_TOOL_NAMES,
-    *_STATIC_CHECK_TOOL_NAMES,
-    "get_file_diff",
-)
+def _derive_tool_names(
+    *,
+    permissions: frozenset[str],
+    categories: frozenset[str] | None = None,
+    read_only_only: bool = False,
+    explicit_tools: tuple[str, ...] = (),
+    excluded_tools: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Return registered tool names matching a metadata capability policy."""
+    explicit = set(explicit_tools)
+    excluded = set(excluded_tools)
+    names: list[str] = []
+    for spec in REGISTRY.all():
+        if spec.name in excluded:
+            continue
+        if spec.name in explicit:
+            names.append(spec.name)
+            continue
+        if spec.permission not in permissions:
+            continue
+        if categories is not None and spec.category not in categories:
+            continue
+        if read_only_only and not spec.read_only:
+            continue
+        names.append(spec.name)
+    return tuple(names)
 
-EXPLORE_TOOL_NAMES: tuple[str, ...] = (
-    *_READ_TOOL_NAMES,
-    *_STATIC_CHECK_TOOL_NAMES,
-)
 
-REVIEW_TOOL_NAMES: tuple[str, ...] = (
-    *_READ_TOOL_NAMES,
-    *_STATIC_CHECK_TOOL_NAMES,
-    "get_file_diff",
-    "run_tests",
-    "run_command",
+BUILD_TOOL_NAMES: tuple[str, ...] = _derive_tool_names(
+    permissions=_BUILD_OFFERED_PERMISSIONS,
+    categories=frozenset(TOOL_CATEGORIES) - _UNOFFERED_CATEGORIES,
+    excluded_tools=_OPT_IN_TOOL_NAMES,
 )
+BUILD_ALLOWED_TOOL_NAMES: tuple[str, ...] = _derive_tool_names(
+    permissions=_ALL_PERMISSIONS,
+)
+PLAN_TOOL_NAMES: tuple[str, ...] = _derive_tool_names(
+    permissions=_READ_ONLY_PERMISSIONS,
+    categories=_PREVIEW_READ_CATEGORIES,
+    read_only_only=True,
+)
+EXPLORE_TOOL_NAMES: tuple[str, ...] = _derive_tool_names(
+    permissions=_READ_ONLY_PERMISSIONS,
+    categories=_SAFE_READ_CATEGORIES,
+    read_only_only=True,
+)
+REVIEW_TOOL_NAMES: tuple[str, ...] = _derive_tool_names(
+    permissions=_READ_ONLY_PERMISSIONS,
+    categories=_PREVIEW_READ_CATEGORIES,
+    read_only_only=True,
+    explicit_tools=_REVIEW_SAFE_EXECUTION_TOOLS,
+)
+# Backwards-compatible name for the Build model-facing surface.
+STARTER_TOOL_NAMES: tuple[str, ...] = BUILD_TOOL_NAMES
 
 
 @dataclass(frozen=True)
@@ -79,8 +142,8 @@ class AgentMode:
     title: str
     purpose: str
     offered_tools: tuple[str, ...]
-    # ``None`` means every registered tool is available subject to the normal
-    # permission policy (write/delete still require approval as configured).
+    # Capabilities the mode may execute subject to the permission policy.
+    # Every offered tool must also be allowed.
     allowed_tools: tuple[str, ...] | None
     allows_writes: bool
     allows_destructive: bool
@@ -132,8 +195,8 @@ MODE_DEFINITIONS: dict[str, AgentMode] = {
         name=BUILD,
         title="Build",
         purpose="Implement features and modify code.",
-        offered_tools=tuple(STARTER_TOOL_NAMES),
-        allowed_tools=None,
+        offered_tools=BUILD_TOOL_NAMES,
+        allowed_tools=BUILD_ALLOWED_TOOL_NAMES,
         allows_writes=True,
         allows_destructive=True,
         execute_scope="all",
@@ -189,8 +252,24 @@ def get_mode(name: str | None) -> AgentMode:
 
 
 def mode_tool_names(name: str | None) -> tuple[str, ...]:
-    """Return the curated tool names offered to the model in this mode."""
+    """Return the policy-derived tool names offered to the model in this mode."""
     return get_mode(name).offered_tools
+
+
+def mode_offers_tool(name: str | None, tool_name: str) -> tuple[bool, str]:
+    """Return whether the active mode offers ``tool_name`` to the model/runtime.
+
+    Runtime execution enforces this offered set before schema or permission
+    dispatch so direct callers cannot invoke a registered tool that the active
+    mode does not expose.
+    """
+    mode = get_mode(name)
+    if tool_name in mode.offered_tools:
+        return True, ""
+    return (
+        False,
+        f"Tool '{tool_name}' is not offered in agent mode '{mode.name}'.",
+    )
 
 
 def mode_allows_writes(name: str | None) -> bool:
@@ -270,23 +349,16 @@ def mode_allows_tool(
 def filter_tools_for_mode(
     tools: Iterable[dict[str, Any]], mode_name: str | None
 ) -> list[dict[str, Any]]:
-    """Restrict offered OpenAI tool definitions to the mode's tool set.
-
-    Build mode passes the caller's tool list through unchanged (it still owns
-    the curated subset decision); non-build modes can never expose write,
-    destructive, or unrestricted execution tools to the model.
-    """
+    """Restrict offered OpenAI tool definitions to the mode's policy surface."""
     mode = get_mode(mode_name)
-    if mode.name == BUILD:
-        return list(tools)
-    allowed = set(mode.offered_tools)
+    offered = set(mode.offered_tools)
     filtered: list[dict[str, Any]] = []
     for tool in tools:
         if not isinstance(tool, dict):
             continue
         function = tool.get("function")
         name = function.get("name") if isinstance(function, dict) else None
-        if name in allowed:
+        if name in offered:
             filtered.append(tool)
     return filtered
 
@@ -294,6 +366,8 @@ def filter_tools_for_mode(
 __all__ = [
     "AGENT_MODES",
     "BUILD",
+    "BUILD_ALLOWED_TOOL_NAMES",
+    "BUILD_TOOL_NAMES",
     "EXPLORE",
     "EXPLORE_TOOL_NAMES",
     "MODE_DEFINITIONS",
@@ -301,12 +375,14 @@ __all__ = [
     "PLAN_TOOL_NAMES",
     "REVIEW",
     "REVIEW_TOOL_NAMES",
+    "STARTER_TOOL_NAMES",
     "AgentMode",
     "filter_tools_for_mode",
     "get_mode",
     "mode_allows_tool",
     "mode_allows_writes",
     "mode_denial_reason",
+    "mode_offers_tool",
     "mode_system_prompt",
     "mode_tool_names",
     "normalize_mode",
