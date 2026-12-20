@@ -78,9 +78,9 @@ class AgentState(BaseModel):
         default_factory=dict, description="Project dependencies and config"
     )
 
-    # Web research
+    # Web research (bounded, untrusted external summaries)
     research_results: list[str] = Field(
-        default_factory=list, description="Tavily search results"
+        default_factory=list, description="Bounded Tavily search summaries"
     )
     task_summary: str = Field(
         default="",

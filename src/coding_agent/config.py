@@ -125,6 +125,17 @@ AGENT_LOOP_ENABLED: bool = os.getenv(
     "off",
 }
 
+# Opt-in web research for error analysis. Disabled by default so error requests
+# route straight to the dynamic loop without an external Tavily call.
+ERROR_RESEARCH_ENABLED: bool = os.getenv(
+    "CODING_AGENT_ERROR_RESEARCH", "0"
+).strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
 # Maximum tool-loop iterations per task.
 AGENT_LOOP_MAX_STEPS: int = int(os.getenv("CODING_AGENT_MAX_STEPS", "8"))
 

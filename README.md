@@ -27,7 +27,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 3. Inspects only the relevant project files and configuration.
 4. Traces reported errors and searches for root causes.
 5. Reads the complete target file, including other defects in the same file.
-6. Optionally performs focused Tavily web research.
+6. Optionally performs bounded Tavily web research only when explicitly enabled (`CODING_AGENT_ERROR_RESEARCH=1`); results are labeled untrusted with source URLs, passed into the dynamic loop, and research failures never block execution.
 7. Runs the dynamic tool-calling runtime: the LLM proposes tool calls, the runtime validates arguments, applies permissions/approvals, executes authorized tools, and feeds results back until the model finishes or a safeguard stops the loop. A completed answer with no file changes is reported directly; a stopped or proposal-based flow falls back to the classic proposal path.
 8. Streams a proposed solution to the terminal.
 9. Requests one run-level modification approval (Build mode project requests only).
@@ -108,11 +108,12 @@ flowchart TD
     DR --> R[Final Report]
     IR -->|Project request| B[Analyze Request]
     B --> C[Inspect Project]
-    C --> D[Investigate Error]
-    D --> E{Research Needed?}
+    C -->|error input| D[Investigate Error]
+    D --> E{Opt-in research enabled?}
     E -->|Yes| F[Tavily Research]
-    E -->|No| G[Agent Tool-Loop]
+    E -->|No (default)| G[Agent Tool-Loop]
     F --> G
+    C -->|request| G
     G -->|Changes applied| L[Validate Changes]
     G -->|Completed answer, no changes| R
     G -->|Stopped or proposal needed| H[Propose Solution]
@@ -134,7 +135,7 @@ The agent maintains state across nodes for:
 - Current file and error message
 - Root cause and relevant source
 - Dependency and configuration information
-- Tavily research results
+- Optional bounded Tavily research results (untrusted external content with source URLs)
 - Proposed changes
 - Run-level approval status
 - Modified files
@@ -339,6 +340,8 @@ TAVILY_API_KEY=your_tavily_api_key_here
 # CODING_AGENT_MODE=build
 # CODING_AGENT_PERMISSION_MODE=ask
 # CODING_AGENT_AGENT_LOOP=1
+# Opt-in web research on error requests (1/0; default off)
+# CODING_AGENT_ERROR_RESEARCH=0
 # CODING_AGENT_DEBUG=0
 ```
 
@@ -690,7 +693,7 @@ Context is assembled by [context/](/D:/Coding-Agent/src/coding_agent/context) wi
 - **Project discovery** (`project.py`): identifies the project root, detects languages, frameworks, package managers, important source/test directories, likely test/build commands, relevant config files, the directory structure, and read-only Git status when available.
 - **Project instructions** (`instructions.py`): loads the most specific instruction file (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`, `.cursor/rules`, or `README.md`). Instructions are treated as untrusted project content and never override runtime security policies or permissions.
 - **Relevant code retrieval** (`retrieval.py`): extracts symbols and paths from the request, searches source files, returns small code sections with imports and definitions, and follows a few local dependencies instead of reading every file.
-- **Mentions and bounded assembly** (`__init__.py`): resolves `@path` mentions against the resolved project directory (not launch cwd) inside the project boundary (secret files are skipped), adds the rolling task summary, target file content, config files, retrieved code, and research results, then truncates to the token budget.
+- **Mentions and bounded assembly** (`__init__.py`): resolves `@path` mentions against the resolved project directory (not launch cwd) inside the project boundary (secret files are skipped), adds the rolling task summary, target file content, config files, retrieved code, and optional bounded research results labeled as untrusted external content with source URLs, then truncates to the token budget.
 - **Context management** (`compaction.py`): tracks estimated context tokens, bounds large tool outputs, and summarizes older agent-loop interactions when the conversation approaches the budget. Compaction preserves the system prompt, the original user request, recent tool turns, user constraints, inspected/changed files, pending operations, approval decisions, test results, and execution status.
 - **Bounded manual prompts** (`compaction.py`): `assemble_bounded_prompt()` combines fixed instructions with weighted sections, truncates oversized sections individually with an explicit marker, and clamps the complete prompt to the token budget. Classic proposal, operation-generation, and error-investigation prompts use it; exact target content is weighted highest for operation generation, and correction/verification evidence is preserved for retry proposals.
 
@@ -994,7 +997,7 @@ Git tools validate paths through the approved project root, reject `.git` intern
 
 ### Research and Formatting
 
-- `tavily_search`
+- `tavily_search` (registered but not offered to the model by default; error research uses it only when `CODING_AGENT_ERROR_RESEARCH=1`)
 - `detect_language`
 - `format_document`
 - `validate_syntax`

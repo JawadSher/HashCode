@@ -59,6 +59,7 @@ def build_graph() -> StateGraph:
         edges.route_after_investigate,
         {
             "research_problem": "research_problem",
+            "agent_loop": "agent_loop",
             "propose_solution": "propose_solution",
         },
     )
@@ -70,7 +71,13 @@ def build_graph() -> StateGraph:
             "agent_loop": "agent_loop",
         },
     )
-    workflow.add_edge("research_problem", "agent_loop")
+    workflow.add_conditional_edges(
+        "research_problem",
+        edges.route_after_research,
+        {
+            "agent_loop": "agent_loop",
+        },
+    )
     workflow.add_conditional_edges(
         "agent_loop",
         edges.route_after_agent_loop,

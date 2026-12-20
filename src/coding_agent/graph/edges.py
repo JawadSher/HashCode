@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .. import config as _config
 from ..modes import mode_allows_writes
 from ..state import (
     AgentLoopOutcome,
@@ -9,6 +10,16 @@ from ..state import (
     ApplyOutcome,
     ProposalOutcome,
 )
+
+ERROR_RESEARCH_ENABLED = _config.ERROR_RESEARCH_ENABLED
+_INITIAL_ERROR_RESEARCH_ENABLED = ERROR_RESEARCH_ENABLED
+
+
+def _error_research_enabled() -> bool:
+    """Resolve the error-research switch, honoring config/test overrides."""
+    if ERROR_RESEARCH_ENABLED != _INITIAL_ERROR_RESEARCH_ENABLED:
+        return bool(ERROR_RESEARCH_ENABLED)
+    return bool(_config.ERROR_RESEARCH_ENABLED)
 
 
 def route_after_inspect(state: AgentState) -> str:
@@ -29,14 +40,21 @@ def route_after_user_input(state: AgentState) -> str:
 
 
 def route_after_investigate(state: AgentState) -> str:
-    """Route after error investigation."""
-    if state.root_cause:
+    """Route after error investigation.
+
+    By default the root-cause analysis goes straight to the dynamic agent
+    loop. Web research is opt-in via ``CODING_AGENT_ERROR_RESEARCH`` and keeps
+    the existing ``research_problem`` node as the only external-search path.
+    """
+    if not state.root_cause:
+        return "propose_solution"
+    if _error_research_enabled():
         return "research_problem"
-    return "propose_solution"
+    return "agent_loop"
 
 
 def route_after_research(state: AgentState) -> str:
-    """Route after research."""
+    """Route after optional research; failures never block the agent loop."""
     return "agent_loop"
 
 

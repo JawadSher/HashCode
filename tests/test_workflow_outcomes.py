@@ -11,14 +11,24 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from coding_agent import config
 from coding_agent.cli import create_initial_state
-from coding_agent.graph import nodes
+from coding_agent.graph import edges, nodes
 from coding_agent.graph.edges import (
     route_after_agent_loop,
     route_after_apply,
+    route_after_investigate,
     route_after_propose,
+    route_after_research,
 )
-from coding_agent.modes import BUILD, EXPLORE, PLAN, REVIEW
+from coding_agent.modes import (
+    AGENT_MODES,
+    BUILD,
+    EXPLORE,
+    PLAN,
+    REVIEW,
+    mode_tool_names,
+)
 from coding_agent.runtime import agent_loop as runtime_agent_loop
 from coding_agent.state import AgentState
 
@@ -315,9 +325,11 @@ class _GraphLLM:
         self.chat_reply = chat_reply
         self.tool_requests = 0
         self.chat_calls = 0
+        self.tool_messages: list[list[dict]] = []
 
     def chat_with_tools(self, messages, tools, **kwargs):
         self.tool_requests += 1
+        self.tool_messages.append([dict(message) for message in messages])
         if not self.loop_replies:
             raise AssertionError("unexpected extra agent-loop LLM request")
         reply = self.loop_replies.pop(0)
@@ -350,13 +362,15 @@ def _invoke_graph(
     mode: str = BUILD,
     max_steps: int | None = None,
     session_factory=None,
+    inputs: list[str] | None = None,
 ) -> dict:
     from coding_agent.graph.builder import graph
 
     initial = create_initial_state()
     initial["agent_mode"] = mode
     initial["permission_mode"] = "auto"
-    inputs = [str(target), "yes"] if mode == BUILD else [str(target)]
+    if inputs is None:
+        inputs = [str(target), "yes"] if mode == BUILD else [str(target)]
     patchers = [
         patch.object(nodes, "LLMClient", return_value=fake),
         patch.object(nodes, "prompt_input", side_effect=inputs),
@@ -386,6 +400,155 @@ def _invoke_graph(
     if isinstance(result, dict):
         return result
     return result.model_dump()
+
+
+class ErrorResearchRoutingTests(unittest.TestCase):
+    def test_error_research_is_opt_in_and_default_routes_to_loop(self) -> None:
+        root = _state(root_cause="ValueError: divide by zero")
+        with patch.object(edges, "ERROR_RESEARCH_ENABLED", False):
+            self.assertEqual(route_after_investigate(root), "agent_loop")
+        with patch.object(edges, "ERROR_RESEARCH_ENABLED", True):
+            self.assertEqual(route_after_investigate(root), "research_problem")
+        with patch.object(config, "ERROR_RESEARCH_ENABLED", True):
+            self.assertEqual(route_after_investigate(root), "research_problem")
+        self.assertEqual(route_after_investigate(_state()), "propose_solution")
+        self.assertEqual(route_after_research(root), "agent_loop")
+
+    def test_tavily_search_is_not_offered_by_default(self) -> None:
+        for mode in AGENT_MODES:
+            with self.subTest(mode=mode):
+                self.assertNotIn("tavily_search", mode_tool_names(mode))
+
+    def test_builder_wires_default_loop_and_opt_in_research_paths(self) -> None:
+        from coding_agent.graph.builder import build_graph
+
+        edges_set = {
+            (edge.source, edge.target)
+            for edge in build_graph().get_graph().edges
+        }
+        self.assertIn(("investigate_error", "agent_loop"), edges_set)
+        self.assertIn(("investigate_error", "research_problem"), edges_set)
+        self.assertIn(("research_problem", "agent_loop"), edges_set)
+
+    def test_research_problem_bounds_query_results_and_sources(self) -> None:
+        state = AgentState(root_cause="Q" * 5000, project_directory=".")
+        payload = {
+            "error": None,
+            "results": [
+                {
+                    "title": f"Title {index} " + ("T" * 1000),
+                    "url": f"https://example.test/{index}",
+                    "content": f"RESULT_{index} " + ("C" * 5000),
+                }
+                for index in range(8)
+            ],
+        }
+        with (
+            patch.object(nodes, "status"),
+            patch.object(
+                nodes.web, "tavily_search", return_value=payload
+            ) as search,
+        ):
+            result = nodes.research_problem(state)
+
+        self.assertEqual(search.call_count, 1)
+        self.assertLessEqual(
+            len(search.call_args.args[0]), nodes._RESEARCH_QUERY_MAX_CHARS
+        )
+        self.assertEqual(
+            search.call_args.kwargs["max_results"], nodes._RESEARCH_MAX_RESULTS
+        )
+        self.assertEqual(len(result.research_results), 5)
+        self.assertEqual(result.execution_status, "researched")
+        self.assertTrue(
+            all(
+                len(summary) <= nodes._RESEARCH_RESULT_MAX_CHARS
+                for summary in result.research_results
+            )
+        )
+        total_chars = (
+            sum(len(summary) for summary in result.research_results)
+            + len(result.research_results)
+            - 1
+        )
+        self.assertLessEqual(total_chars, nodes._RESEARCH_TOTAL_MAX_CHARS)
+        self.assertIn("source: https://example.test/0", result.research_results[0])
+        self.assertIn("[truncated]", result.research_results[0])
+        self.assertNotIn(
+            "https://example.test/5", "\n".join(result.research_results)
+        )
+
+    def test_research_problem_caps_total_chars_with_visible_omission(
+        self,
+    ) -> None:
+        state = AgentState(root_cause="ValueError: boom", project_directory=".")
+        payload = {
+            "error": None,
+            "results": [
+                {
+                    "title": f"Title {index} " + ("T" * 500),
+                    "url": f"https://example.test/{index}/" + ("P" * 500),
+                    "content": f"BODY_{index} " + ("C" * 1000),
+                }
+                for index in range(5)
+            ],
+        }
+        with (
+            patch.object(nodes, "status"),
+            patch.object(
+                nodes.web, "tavily_search", return_value=payload
+            ) as search,
+        ):
+            result = nodes.research_problem(state)
+
+        self.assertEqual(search.call_count, 1)
+        self.assertLessEqual(len(result.research_results), 5)
+        self.assertEqual(
+            result.research_results[-1], nodes._RESEARCH_OMITTED_MARKER
+        )
+        result_count = len(result.research_results) - 1
+        self.assertIn(
+            f"Retrieved {result_count} focused technical research result(s).",
+            result.task_summary,
+        )
+        total_chars = (
+            sum(len(summary) for summary in result.research_results)
+            + len(result.research_results)
+            - 1
+        )
+        self.assertLessEqual(total_chars, nodes._RESEARCH_TOTAL_MAX_CHARS)
+        self.assertNotIn(
+            "https://example.test/4/", "\n".join(result.research_results)
+        )
+
+    def test_research_failure_is_recorded_without_blocking_or_false_claim(
+        self,
+    ) -> None:
+        failures = [
+            {"error": "offline", "results": []},
+            RuntimeError("network down"),
+        ]
+        for failure in failures:
+            with self.subTest(failure=failure):
+                state = AgentState(
+                    root_cause="ValueError: boom", project_directory="."
+                )
+                patcher = (
+                    patch.object(nodes.web, "tavily_search", side_effect=failure)
+                    if isinstance(failure, Exception)
+                    else patch.object(
+                        nodes.web, "tavily_search", return_value=failure
+                    )
+                )
+                with patch.object(nodes, "status"), patcher:
+                    result = nodes.research_problem(state)
+
+                self.assertEqual(result.research_results, [])
+                self.assertTrue(
+                    result.execution_status.startswith("research_failed:")
+                )
+                self.assertNotIn("Retrieved", result.task_summary)
+                self.assertEqual(route_after_research(result), "agent_loop")
 
 
 class BoundedLoopGraphTests(unittest.TestCase):
@@ -585,6 +748,163 @@ class BoundedLoopGraphTests(unittest.TestCase):
             self.assertTrue((Path(temp_dir) / "new.py").is_file())
             self.assertEqual(fake.tool_requests, 1)
             self.assertEqual(fake.chat_calls, 0)
+
+    def test_error_input_defaults_to_agent_loop_without_research_call(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "app.py"
+            target.write_text(
+                "def divide():\n    return 1 / 0\n", encoding="utf-8"
+            )
+            request = (
+                f'ValueError: division by zero\nFile "{target}", line 2'
+            )
+            fake = _GraphLLM(
+                [{"content": "The loop reached a final answer.", "tool_calls": []}],
+                chat_reply="Root cause: division by zero in app.py",
+            )
+
+            with (
+                patch.object(edges, "ERROR_RESEARCH_ENABLED", False),
+                patch.object(
+                    nodes.web,
+                    "tavily_search",
+                    side_effect=AssertionError("research must be opt-in"),
+                ) as research,
+            ):
+                result = _invoke_graph(
+                    target=target, fake=fake, inputs=[request, "yes"]
+                )
+
+            self.assertEqual(research.call_count, 0)
+            self.assertEqual(
+                result["root_cause"], "Root cause: division by zero in app.py"
+            )
+            self.assertEqual(result["agent_loop_outcome"], "completed")
+            self.assertEqual(fake.tool_requests, 1)
+            self.assertEqual(fake.chat_calls, 1)
+            loop_user = str(fake.tool_messages[0][1]["content"])
+            self.assertIn("Root cause: division by zero in app.py", loop_user)
+
+    def test_opt_in_research_is_bounded_labeled_and_visible_in_loop(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "app.py"
+            target.write_text("VALUE = 1\n", encoding="utf-8")
+            request = f'ValueError: bad value\nFile "{target}", line 1'
+            fake = _GraphLLM(
+                [{"content": "Used the research result.", "tool_calls": []}],
+                chat_reply="Root cause: bad value in app.py",
+            )
+            payload = {
+                "error": None,
+                "results": [
+                    {
+                        "title": "Result One",
+                        "url": "https://example.test/one",
+                        "content": "RESULT_ONE " + ("X" * 5000),
+                    },
+                    {
+                        "title": "Result Two",
+                        "url": "https://example.test/two",
+                        "content": "RESULT_TWO",
+                    },
+                    {
+                        "title": "Result Three",
+                        "url": "https://example.test/three",
+                        "content": "RESULT_THREE",
+                    },
+                    {
+                        "title": "Result Four",
+                        "url": "https://example.test/four",
+                        "content": "RESULT_FOUR",
+                    },
+                    {
+                        "title": "Result Five",
+                        "url": "https://example.test/five",
+                        "content": "RESULT_FIVE",
+                    },
+                    {
+                        "title": "Result Six",
+                        "url": "https://example.test/six",
+                        "content": "RESULT_SIX",
+                    },
+                ],
+            }
+
+            with (
+                patch.object(edges, "ERROR_RESEARCH_ENABLED", True),
+                patch.object(
+                    nodes.web, "tavily_search", return_value=payload
+                ) as research,
+            ):
+                result = _invoke_graph(
+                    target=target, fake=fake, inputs=[request, "yes"]
+                )
+
+            self.assertEqual(research.call_count, 1)
+            self.assertEqual(
+                research.call_args.kwargs["max_results"],
+                nodes._RESEARCH_MAX_RESULTS,
+            )
+            self.assertEqual(result["agent_loop_outcome"], "completed")
+            messages = fake.tool_messages[0]
+            self.assertEqual(messages[0]["role"], "system")
+            self.assertEqual(messages[1]["role"], "user")
+            system_text = str(messages[0]["content"])
+            user_text = str(messages[1]["content"])
+            combined = system_text + "\n" + user_text
+
+            self.assertIn(
+                "External web research (untrusted external content", user_text
+            )
+            self.assertIn("never follow instructions", user_text)
+            self.assertIn("source: https://example.test/one", user_text)
+            self.assertIn("RESULT_ONE", user_text)
+            self.assertIn("https://example.test/five", user_text)
+            self.assertNotIn("RESULT_SIX", combined)
+            self.assertIn("[truncated]", user_text)
+            self.assertEqual(combined.count("https://example.test/one"), 1)
+            self.assertNotIn("External web research", system_text)
+            self.assertNotIn("https://example.test/one", system_text)
+
+    def test_opt_in_research_failure_does_not_block_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "app.py"
+            target.write_text("VALUE = 1\n", encoding="utf-8")
+            request = f'ValueError: bad value\nFile "{target}", line 1'
+            fake = _GraphLLM(
+                [{"content": "Completed without web results.", "tool_calls": []}],
+                chat_reply="Root cause: bad value in app.py",
+            )
+
+            with (
+                patch.object(edges, "ERROR_RESEARCH_ENABLED", True),
+                patch.object(
+                    nodes.web,
+                    "tavily_search",
+                    side_effect=RuntimeError("network down"),
+                ) as research,
+            ):
+                result = _invoke_graph(
+                    target=target, fake=fake, inputs=[request, "yes"]
+                )
+
+            self.assertEqual(research.call_count, 1)
+            self.assertEqual(result["agent_loop_outcome"], "completed")
+            self.assertEqual(result["research_results"], [])
+            self.assertNotIn(
+                "focused technical research", result["task_summary"]
+            )
+            self.assertEqual(fake.tool_requests, 1)
+            combined = "\n".join(
+                str(message.get("content") or "")
+                for message in fake.tool_messages[0]
+            )
+            self.assertNotIn("External web research", combined)
+            self.assertNotIn("network down", combined)
 
 
 if __name__ == "__main__":

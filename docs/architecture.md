@@ -87,7 +87,7 @@ a stable `thread_id`. The graph nodes are:
 | `analyze_request` | Classify project input (directory, file, error, request) without an LLM call |
 | `inspect_project` | Discover the project, load target file/instructions/mentions, retrieve relevant code |
 | `investigate_error` | Analyze a traceback and identify the root cause |
-| `research_problem` | Optional web research |
+| `research_problem` | Optional config-gated bounded web research (`CODING_AGENT_ERROR_RESEARCH=1`) |
 | `agent_loop` | Run the dynamic LLM tool-calling runtime |
 | `propose_solution` | Ask the LLM for a plan/proposal (or a correction after failed verification) |
 | `request_approval` | Generate structured edit operations and approve each stage |
@@ -115,9 +115,10 @@ flowchart TD
     B --> C[inspect_project]
     C -->|error input| D[investigate_error]
     C -->|request| G[agent_loop]
-    D -->|root cause| E[research_problem]
+    D -->|root cause, default| G
+    D -->|root cause, opt-in research| E[research_problem]
     D -->|no root cause| P[propose_solution]
-    E --> G
+    E -->|success or failure| G
     G -->|changes applied| V[validate_changes]
     G -->|completed answer, no changes| F
     G -->|stopped / needs proposal| P
@@ -331,8 +332,9 @@ session allowlist.
 - **Mentions and assembly** (`__init__.py`): `@path` mentions are resolved
   against the resolved project directory (never launch cwd) inside the project
   boundary (secret files skipped), then the rolling task
-  summary, target file, config files, retrieved code, and research results are
-  packed within a token budget.
+  summary, target file, config files, retrieved code, and optional bounded
+  research results (untrusted external content with source URLs) are packed
+  within a token budget.
 - **Compaction and bounded prompts** (`compaction.py`): estimates tokens and,
   near the budget, summarizes older runtime turns while preserving the system
   prompt, original request, recent turns, user constraints, inspected/changed
@@ -570,6 +572,7 @@ All configuration is environment-based (`.env` via python-dotenv) and lives in
 | `CODING_AGENT_SECRET_FILE_POLICY` | `deny` | `deny` / `ask` / `allow` |
 | `CODING_AGENT_PERMISSION_RULES_PATH` | unset | Saved JSON permission rules |
 | `CODING_AGENT_AGENT_LOOP` | `1` | Enable the dynamic tool loop |
+| `CODING_AGENT_ERROR_RESEARCH` | `0` | Opt in to bounded Tavily research on error requests |
 | `CODING_AGENT_MAX_STEPS` | `8` | Max loop steps |
 | `CODING_AGENT_MAX_TOOL_CALLS` | `6` | Max calls per LLM turn |
 | `CODING_AGENT_MAX_REPEATED_CALLS` | `3` | Repeated-call stop threshold |
