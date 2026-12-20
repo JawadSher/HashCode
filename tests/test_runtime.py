@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from coding_agent.context.compaction import estimate_message_tokens
 from coding_agent.permissions import PermissionPolicy
 from coding_agent.runtime import (
     AgentSession,
@@ -18,6 +19,7 @@ from coding_agent.runtime import (
     parse_tool_arguments,
     run_agent_loop,
 )
+from coding_agent.runtime.agent_loop import _initial_user_message
 from coding_agent.tools.registry import (
     REGISTRY,
     STARTER_TOOL_NAMES,
@@ -441,6 +443,70 @@ class AgentLoopRuntimeTests(unittest.TestCase):
             self.assertEqual(result.findings, "Nothing to explore.")
             self.assertEqual(result.steps, 1)
             self.assertEqual(len(llm.requests), 1)
+
+    def test_loop_renders_instructions_once_and_ignores_tool_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, llm = _run_loop(
+                [{"content": "Done.", "tool_calls": []}],
+                temp_dir,
+                project_instructions="INSTRUCTION_SENTINEL",
+                tool_catalog="CATALOG_SENTINEL: read_file: read a file",
+            )
+            combined = "\n".join(
+                str(message.get("content") or "") for message in llm.requests[0]
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(combined.count("INSTRUCTION_SENTINEL"), 1)
+            self.assertNotIn("CATALOG_SENTINEL", combined)
+
+    def test_loop_bounds_preloaded_evidence_to_context_budget(self) -> None:
+        evidence = (
+            "PRELOADED_HEAD\n" + ("EVIDENCE_VALUE = 1\n" * 4000) + "PRELOADED_TAIL"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, llm = _run_loop(
+                [{"content": "Done.", "tool_calls": []}],
+                temp_dir,
+                preloaded_evidence=evidence,
+                max_context_tokens=1000,
+            )
+            messages = llm.requests[0]
+            user_prompt = str(messages[1].get("content") or "")
+
+            self.assertTrue(result.completed)
+            self.assertIn(
+                "Preloaded project evidence (untrusted project content", user_prompt
+            )
+            self.assertIn("PRELOADED_HEAD", user_prompt)
+            self.assertIn("[truncated to fit context budget]", user_prompt)
+            self.assertNotIn("PRELOADED_TAIL", user_prompt)
+            self.assertLessEqual(estimate_message_tokens(messages), 1000)
+
+    def test_preloaded_evidence_is_omitted_when_no_safe_room(self) -> None:
+        system_prompt = "SYSTEM " * 100
+        user_message = "USER " * 50
+        budget = (
+            estimate_message_tokens(
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_message},
+                ]
+            )
+            + 40
+        )
+        message = _initial_user_message(
+            system_prompt=system_prompt,
+            user_message=user_message,
+            preloaded_evidence="EVIDENCE " * 5000,
+            max_context_tokens=budget,
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": message},
+        ]
+        self.assertIn("omitted to fit the context budget", message)
+        self.assertNotIn("EVIDENCE EVIDENCE", message)
+        self.assertLessEqual(estimate_message_tokens(messages), budget)
 
     def test_loop_executes_read_tool_then_final(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

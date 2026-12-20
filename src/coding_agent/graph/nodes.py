@@ -18,6 +18,7 @@ from ..context import (
     assemble_bounded_prompt,
     build_context,
     discover_project,
+    format_retrieved_code,
     load_project_instructions,
     resolve_mentions,
     retrieve_relevant_code,
@@ -958,6 +959,48 @@ def research_problem(state: AgentState) -> AgentState:
     return state
 
 
+def _loop_preloaded_evidence(state: AgentState, target_file: str | None) -> str:
+    """Render already-sanitized inspection evidence for the dynamic loop."""
+    blocks: list[str] = []
+    snippets = [
+        snippet
+        for snippet in state.relevant_code_snippets
+        if isinstance(snippet, str) and snippet.strip()
+    ]
+    if snippets:
+        target_content = snippets[0] if target_file else ""
+        remaining = snippets[1:] if target_file else snippets
+        if target_file and target_content:
+            line_count = max(1, len(target_content.splitlines()))
+            blocks.append(
+                f"### Target file: {target_file} (lines 1-{line_count})\n"
+                f"```text\n{target_content}\n```"
+            )
+        for index, snippet in enumerate(remaining, start=1):
+            line_count = max(1, len(snippet.splitlines()))
+            blocks.append(
+                f"### Referenced project snippet {index} (lines 1-{line_count})\n"
+                f"```text\n{snippet}\n```"
+            )
+
+    safe_retrieved: list[dict[str, Any]] = []
+    for entry in state.retrieved_code or []:
+        if not isinstance(entry, dict):
+            continue
+        raw_path = str(entry.get("path") or "")
+        if raw_path:
+            resolved, error = resolve_project_path(
+                raw_path, state.project_directory or None
+            )
+            if error or resolved is None or is_secret_path(resolved):
+                continue
+        safe_retrieved.append(entry)
+    rendered_retrieved = format_retrieved_code(safe_retrieved)
+    if rendered_retrieved:
+        blocks.append("### Retrieved relevant code\n" + rendered_retrieved)
+    return "\n\n".join(blocks)
+
+
 def agent_loop(state: AgentState) -> AgentState:
     """Delegate to the dynamic runtime: LLM proposes calls, runtime enforces rules.
 
@@ -979,7 +1022,8 @@ def agent_loop(state: AgentState) -> AgentState:
     state.agent_mode = mode.name
     offered_names = mode_tool_names(mode.name)
     tools = REGISTRY.openai_tools(names=offered_names)
-    tool_catalog = REGISTRY.catalog_text(names=offered_names)
+    target_file = state.current_file or state.dependency_info.get("target_file")
+    preloaded_evidence = _loop_preloaded_evidence(state, target_file)
 
     try:
         llm = LLMClient()
@@ -1027,8 +1071,8 @@ def agent_loop(state: AgentState) -> AgentState:
             task_summary=state.task_summary,
             root_cause=state.root_cause,
             project_instructions=state.project_instructions,
-            target_file=state.current_file or state.dependency_info.get("target_file"),
-            tool_catalog=tool_catalog,
+            target_file=target_file,
+            preloaded_evidence=preloaded_evidence,
             project_summary=str(state.dependency_info.get("project_summary") or ""),
             context_facts=context_facts,
             agent_mode=mode.name,

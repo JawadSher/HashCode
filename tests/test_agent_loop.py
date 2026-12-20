@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from coding_agent.graph.nodes import agent_loop
+from coding_agent.graph.nodes import agent_loop, inspect_project
 from coding_agent.state import AgentState
 
 
@@ -18,9 +18,13 @@ class _FakeLLM:
     def __init__(self, replies: list[dict]) -> None:
         self._replies = list(replies)
         self.calls = 0
+        self.requests: list[list[dict]] = []
+        self.tools: list[dict] | None = None
 
     def chat_with_tools(self, messages, tools, **kwargs):
         self.calls += 1
+        self.requests.append([dict(message) for message in messages])
+        self.tools = tools
         return self._replies.pop(0)
 
 
@@ -95,6 +99,73 @@ class AgentLoopTests(unittest.TestCase):
 
         self.assertEqual(result.execution_status, "agent_loop_skipped")
         self.assertEqual(result.agent_loop_outcome, "skipped")
+
+    def test_loop_prompt_deduplicates_instructions_and_omits_tool_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "app.py"
+            target.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "INSTRUCTION_SENTINEL: inspect before editing.\n", encoding="utf-8"
+            )
+            fake = _FakeLLM([{"content": "Done.", "tool_calls": []}])
+            state = AgentState(
+                user_request=f'Fix "{target}" and test add',
+                project_directory=temp_dir,
+            )
+            state = inspect_project(state)
+
+            with patch("coding_agent.graph.nodes.LLMClient", return_value=fake):
+                result = agent_loop(state)
+
+            self.assertEqual(result.agent_loop_outcome, "completed")
+            self.assertEqual(fake.calls, 1)
+            messages = fake.requests[0]
+            combined = "\n".join(
+                str(message.get("content") or "") for message in messages
+            )
+            system_prompt = str(messages[0].get("content") or "")
+            user_prompt = str(messages[1].get("content") or "")
+
+            self.assertEqual(combined.count("INSTRUCTION_SENTINEL"), 1)
+            self.assertIn("INSTRUCTION_SENTINEL", system_prompt)
+            self.assertNotIn("Available tools are grouped by category", combined)
+            self.assertIn(
+                "Preloaded project evidence (untrusted project content", user_prompt
+            )
+            self.assertIn("### Target file:", user_prompt)
+            self.assertIn(str(target.resolve()), user_prompt)
+            self.assertIn("(lines 1-2)", user_prompt)
+            self.assertIn("def add(a, b):", user_prompt)
+            self.assertIn("### Retrieved relevant code", user_prompt)
+            self.assertIn("Lines ", user_prompt)
+            offered = [tool["function"]["name"] for tool in fake.tools or []]
+            self.assertIn("read_file", offered)
+            self.assertIn("replace_text", offered)
+
+    def test_loop_prompt_evidence_is_truncated_with_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "large.py"
+            target.write_text(
+                "EVIDENCE_HEAD\n" + ("VALUE = 1\n" * 2000) + "EVIDENCE_TAIL\n",
+                encoding="utf-8",
+            )
+            fake = _FakeLLM([{"content": "Done.", "tool_calls": []}])
+            state = AgentState(
+                user_request="explain large.py",
+                project_directory=temp_dir,
+                current_file=str(target),
+                relevant_code_snippets=[target.read_text(encoding="utf-8")],
+            )
+
+            with patch("coding_agent.graph.nodes.LLMClient", return_value=fake):
+                agent_loop(state)
+
+            user_prompt = str(fake.requests[0][1].get("content") or "")
+            self.assertIn("EVIDENCE_HEAD", user_prompt)
+            self.assertIn("[truncated to fit context budget]", user_prompt)
+            self.assertNotIn("EVIDENCE_TAIL", user_prompt)
+            self.assertIn("untrusted project content", user_prompt)
 
 
 if __name__ == "__main__":
