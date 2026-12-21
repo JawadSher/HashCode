@@ -33,6 +33,7 @@ from ..tools.registry import (
     truncate_tool_result,
     validate_tool_arguments,
 )
+from .evidence import CACHEABLE_TOOLS
 from .session import AgentSession
 
 _DELETE_TOOLS = {"delete_file", "delete_path", "delete_directory"}
@@ -417,6 +418,23 @@ def _record_side_effect(
             session.deleted_paths.append(path)
 
 
+def _invalidate_evidence_after_command(
+    session: AgentSession, call: ToolCall
+) -> None:
+    """Conservatively reset cached evidence after any command/test execution."""
+    if call.name not in {"run_command", "run_tests"}:
+        return
+    session.evidence_store.invalidate_all()
+    emit_event(
+        "evidence_cache",
+        tool=call.name,
+        outcome="invalidate",
+        scope="all",
+        generation=session.evidence_store.generation,
+        step=session.step,
+    )
+
+
 def execute_tool_call(
     call: ToolCall,
     *,
@@ -751,6 +769,35 @@ def execute_tool_call(
                 error_type="user_rejected",
             )
 
+    # Read-through evidence cache: return a cached result without re-dispatching
+    # the handler when the target fingerprint is unchanged. Permission has
+    # already been evaluated (ALLOW or approved ASK), so cached content never
+    # crosses a denial boundary. Cache events are content-free (tool/outcome).
+    cached = None
+    if call.name in CACHEABLE_TOOLS:
+        cached = session.evidence_store.lookup(
+            call.name, effective_arguments, project_dir
+        )
+        emit_event(
+            "evidence_cache",
+            tool=call.name,
+            outcome="hit" if cached is not None else "miss",
+            step=session.step,
+        )
+    if cached is not None:
+        if call.name in _GIT_INSPECTION_TOOLS:
+            session.git_inspected = True
+        _record_side_effect(session, call, cached.get("result"))
+        emit_event(
+            "tool_result",
+            tool=call.name,
+            success=True,
+            cache_hit=True,
+            rule="cache_hit",
+            step=session.step,
+        )
+        return truncate_tool_result(cached, session.max_output_chars)
+
     started = time.perf_counter()
     try:
         journal_context = (
@@ -763,6 +810,8 @@ def execute_tool_call(
     except Exception as exc:  # noqa: BLE001 - tool failures never crash the loop
         duration_ms = int((time.perf_counter() - started) * 1000)
         error = f"Tool '{call.name}' failed: {exc}"
+        # A timed-out or failed command may still have changed files on disk.
+        _invalidate_evidence_after_command(session, call)
         emit_event(
             "tool_result",
             tool=call.name,
@@ -794,6 +843,25 @@ def execute_tool_call(
         if call.name in _GIT_INSPECTION_TOOLS:
             session.git_inspected = True
         _record_side_effect(session, call, envelope.get("result"))
+        # Cache successful read-only results for read-through reuse.
+        session.evidence_store.store(
+            call.name, effective_arguments, project_dir, envelope
+        )
+        # Invalidate cached evidence affected by mutations. Path-scoped
+        # invalidation keeps unrelated reads valid; command execution is
+        # conservatively treated as a full reset below regardless of success.
+        if call.name in _MUTATING_TOOLS:
+            path = str(effective_arguments.get("path", "")).strip()
+            if path:
+                session.evidence_store.invalidate_path(path, project_dir)
+                emit_event(
+                    "evidence_cache",
+                    tool=call.name,
+                    outcome="invalidate",
+                    scope="path",
+                    step=session.step,
+                )
+    _invalidate_evidence_after_command(session, call)
     return truncate_tool_result(envelope, session.max_output_chars)
 
 

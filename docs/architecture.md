@@ -64,7 +64,7 @@ Source layout:
 | `coding_agent/cli.py` | Terminal loop, thread/session ID, initial state |
 | `coding_agent/intent.py` | Local (zero-token) conversation vs project request classifier |
 | `coding_agent/graph/` | LangGraph workflow, nodes, conditional edges |
-| `coding_agent/runtime/` | Dynamic agent session, loop, tool executor |
+| `coding_agent/runtime/` | Dynamic agent session, loop, tool executor, evidence cache |
 | `coding_agent/tools/` | Tool implementations, registry, file safety, Git |
 | `coding_agent/permissions/` | Rules, permission engine, approval prompts |
 | `coding_agent/context/` | Project discovery, instructions, retrieval, compaction |
@@ -244,6 +244,9 @@ sequenceDiagram
     P-->>R: allow / ask / deny
     opt ask
         R->>R: approval prompt (diff / preview)
+    end
+    opt allowlisted read tool
+        R->>R: evidence cache lookup (fingerprint checked)
     end
     R->>T: execute(name, arguments, base)
     T-->>R: normalized envelope

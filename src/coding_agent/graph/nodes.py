@@ -1102,6 +1102,55 @@ def _loop_preloaded_evidence(state: AgentState, target_file: str | None) -> str:
     return "\n\n".join(blocks)
 
 
+def _fresh_target_content(
+    state: AgentState, target_file: str | None
+) -> tuple[str, str]:
+    """Return current target-file content plus a freshness stamp.
+
+    Re-reads the target from disk so a proposal/edit-generation prompt never
+    presents pre-edit content as current after the agent loop modified files.
+    Falls back to the last inspected snippets with an explicit stale marker
+    when the file cannot be safely refreshed.
+    """
+    snippets = [
+        snippet
+        for snippet in state.relevant_code_snippets
+        if isinstance(snippet, str) and snippet.strip()
+    ]
+    fallback = "\n\n".join(snippets)
+    if not target_file:
+        return fallback, ""
+    project_dir = state.project_directory or str(Path.cwd())
+    resolved, error = resolve_project_path(target_file, project_dir)
+    if error or resolved is None or is_secret_path(resolved):
+        return (
+            fallback,
+            "Target content could not be safely refreshed; the snippet below is "
+            "the last inspected content and may be stale.",
+        )
+    if not resolved.is_file():
+        return (
+            fallback,
+            "Target file no longer exists on disk; the snippet below is the last "
+            "inspected content and may be stale.",
+        )
+    try:
+        fresh = read_text_file(resolved).text
+    except OSError:
+        return (
+            fallback,
+            "Target content could not be re-read; the snippet below is the last "
+            "inspected content and may be stale.",
+        )
+    # The first snippet is the target file; keep any @mention snippets after it.
+    remaining = snippets[1:] if snippets else []
+    parts = [fresh, *remaining] if remaining else [fresh]
+    return (
+        "\n\n".join(parts),
+        "Target content refreshed from disk at generation time.",
+    )
+
+
 def agent_loop(state: AgentState) -> AgentState:
     """Delegate to the dynamic runtime: LLM proposes calls, runtime enforces rules.
 
@@ -1311,10 +1360,8 @@ def propose_solution(state: AgentState) -> AgentState:
     mode = get_mode(state.agent_mode)
     state.agent_mode = mode.name
     target_file = state.dependency_info.get("target_file") or state.current_file
-    target_content = (
-        "\n\n".join(state.relevant_code_snippets)
-        if state.relevant_code_snippets
-        else ""
+    target_content, target_content_status = _fresh_target_content(
+        state, target_file
     )
     project_dir = state.project_directory or str(Path.cwd())
     context_block = build_context(
@@ -1341,6 +1388,7 @@ def propose_solution(state: AgentState) -> AgentState:
         "root_cause": state.root_cause,
         "target_file": target_file,
         "target_file_content": target_content,
+        "target_content_status": target_content_status,
         "modified_files": state.modified_files,
         "config_files": state.dependency_info.get("config_files", {}),
         "research_results": state.research_results,
@@ -1763,10 +1811,25 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
         or state.current_file
         or "not identified"
     )
-    target_content = (
-        "\n\n".join(state.relevant_code_snippets)
-        or "No target file content was loaded."
+    raw_target_content, target_content_status = _fresh_target_content(
+        state, state.dependency_info.get("target_file") or state.current_file
     )
+    target_content = raw_target_content or "No target file content was loaded."
+    target_section: list[tuple[Any, ...]] = [
+        (
+            "Current target file content (use exact text for replacements):",
+            target_content,
+            10.0,
+        ),
+    ]
+    if target_content_status:
+        target_section.append(
+            (
+                "Target content freshness:",
+                target_content_status,
+                1.0,
+            )
+        )
     prompt = assemble_bounded_prompt(
         preamble,
         [
@@ -1776,11 +1839,7 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
             ),
             ("Approved project:", state.project_directory or ""),
             ("Target file path:", target_file),
-            (
-                "Current target file content (use exact text for replacements):",
-                target_content,
-                10.0,
-            ),
+            *target_section,
             (
                 "Agent findings (from read-only exploration):",
                 state.agent_findings or "None.",

@@ -55,6 +55,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Agent modes (`build` / `plan` / `explore` / `review`) enforced in the permission engine and runtime, with mode-specific tool surfaces and read-only restrictions
 - Centralized tool registry with JSON schemas, permission categories, risk classifications, and functional tool groups for all 29 tools
 - Dynamic LLM tool-loop with schema validation, permission gating, and metadata-derived per-mode tool surfaces (Build offers 23 safe read/edit/validation tools; destructive, deletion, and web tools stay unoffered by default)
+- Bounded, versioned read-through evidence cache for allowlisted read-only tool results, with fingerprint validation, path/workspace invalidation, and content-free cache events
 - Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
 - Project discovery (languages, frameworks, package managers, important directories, test/build commands, Git status)
 - Relevant-code retrieval (symbol search, small code sections, imports/local dependencies) instead of dumping the project
@@ -654,10 +655,13 @@ Native tool calling lives in `LLMClient.chat_with_tools()` ([llm.py](/D:/Coding-
 The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtime):
 
 - `agent_loop.py` — the LLM ↔ tool conversation loop, bounded by max steps and max tool calls per turn.
-- `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, executes authorized tools through the registry, and forwards the normalized result to the model.
-- `session.py` — per-run conversation, counters, repeated-call detection, and change tracking.
+- `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, serves validated cached reads, executes authorized tools through the registry, and forwards the normalized result to the model.
+- `session.py` — per-run conversation, counters, repeated-call detection, evidence cache, and change tracking.
+- `evidence.py` — bounded, versioned, thread-safe read-through cache for an explicit allowlist of safe read-only inspection tools (the latest cached entry is validated against path + mtime/size/content fingerprint before reuse; `run_command`/`run_tests` reset it and mutations invalidate affected paths).
 
 The model is offered a metadata-derived per-mode tool surface in Build mode: 23 safe read, search, inspection, static-check, and precise edit tools (`list_directory`, `find_files`, `get_project_structure`, `get_file_metadata`, `read_file`, `read_file_lines`, `search_in_file`, `search_project`, `find_function_or_class`, `detect_language`, `validate_syntax`, `check_python_syntax`, `check_source_syntax`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `run_command`, `run_tests`, `replace_text`, `replace_lines`, `insert_lines`, `create_file`). Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode. Destruction/deletion tools, `git_restore`, and `tavily_search` are registered but unoffered by default (policy-gated/opt-in). The runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation. If it completes with a final answer and no file changes in Build mode, the graph shows that answer directly instead of spending extra LLM calls on the proposal/approval stages. If the loop stops at a safeguard (step limit, doom loop, malformed output) or the mode is non-build, the classic proposal/approval flow remains the fallback. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
+
+The runtime's read-through evidence cache (`runtime/evidence.py`) reuses successful results from an explicit allowlist of deterministic read-only tools keyed by canonical tool arguments plus an on-disk fingerprint (resolved path, mtime/size, content or bounded directory-tree digest). Permission evaluation and approval happen before any cache lookup, so denied calls, secret paths, and rejected `ask` prompts never receive cached data; secret paths are also never stored. Cached envelopes retain the normal structured shape with non-sensitive `cache_hit` / `cache_source` metadata. Mutating tools invalidate affected paths (and directory/search entries that contain them), while `run_command`/`run_tests` increment the workspace generation and clear the cache; oversized or failed results are not cached, and entry count/size are bounded with LRU eviction. Cache emissions (`evidence_cache` hit/miss/invalidate) are content-free. Classic proposal and edit-generation prompts refresh the target from disk and label stale fallbacks explicitly instead of presenting pre-edit snippets as current.
 
 ### File Safety, Encoding, and Rollback
 
@@ -716,7 +720,7 @@ The lifecycle is covered end to end:
 | Arguments validated | `arguments_validated`, `tool_call_invalid` |
 | Permission decision | `permission_decision` |
 | Approval result | `approval_result`, `approval_granted`, `approval_denied` |
-| Tool execution | `tool_execution` |
+| Tool execution | `tool_execution`, `evidence_cache` (hit/miss/invalidate) |
 | Tool result | `tool_result` |
 | Validation result | `verification_result`, `rollback` |
 | Retry or recovery | `retry`, `retry_exhausted`, `agent_loop_stopped` |

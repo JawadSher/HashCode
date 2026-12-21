@@ -17,6 +17,7 @@ from ..config import (
 )
 from ..modes import normalize_mode
 from ..tools.change_tracker import ChangeJournal
+from .evidence import EvidenceStore
 
 
 def call_signature(name: str, arguments: dict[str, Any]) -> str:
@@ -50,6 +51,7 @@ class AgentSession:
     git_inspected: bool = False
     git_status_summary: str = ""
     change_journal: ChangeJournal = field(default_factory=ChangeJournal)
+    evidence_store: EvidenceStore = field(default_factory=EvidenceStore)
     context_compactions: int = 0
     context_tokens: int = 0
     cancelled: bool = False
