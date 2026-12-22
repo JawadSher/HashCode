@@ -386,36 +386,44 @@ def _record_side_effect(
     session: AgentSession,
     call: ToolCall,
     raw: Any,
-) -> None:
-    """Track files inspected/modified/deleted by successful tool calls."""
+) -> bool:
+    """Track files inspected/modified/deleted by successful tool calls.
+
+    Returns True when a filesystem side effect was actually applied so the
+    session can advance its workspace version.
+    """
     if not isinstance(raw, dict):
-        return
+        return False
     if "success" in raw:
         if not raw.get("success"):
-            return
+            return False
     elif raw.get("error"):
-        return
+        return False
     path = str(call.arguments.get("path", "")).strip()
     if not path:
-        return
+        return False
     if call.name in _READ_TOOLS:
         if path not in session.inspected_files:
             session.inspected_files.append(path)
+        return False
     if call.name == "git_restore":
         if raw.get("already_clean"):
-            return
+            return False
         if raw.get("method") == "removed_agent_created_untracked_file":
             if raw.get("success") and path not in session.deleted_paths:
                 session.deleted_paths.append(path)
         elif path not in session.modified_files:
             session.modified_files.append(path)
-        return
+        return True
     if call.name in _WRITE_TOOLS and not raw.get("already_present"):
         if path not in session.modified_files:
             session.modified_files.append(path)
-    elif call.name in _DELETE_TOOLS:
+        return True
+    if call.name in _DELETE_TOOLS:
         if path not in session.deleted_paths:
             session.deleted_paths.append(path)
+        return True
+    return False
 
 
 def _invalidate_evidence_after_command(
@@ -842,7 +850,9 @@ def execute_tool_call(
     if envelope.get("success"):
         if call.name in _GIT_INSPECTION_TOOLS:
             session.git_inspected = True
-        _record_side_effect(session, call, envelope.get("result"))
+        progressed = _record_side_effect(session, call, envelope.get("result"))
+        if progressed or call.name in {"run_command", "run_tests"}:
+            session.workspace_revision += 1
         # Cache successful read-only results for read-through reuse and expose a
         # non-sensitive evidence reference for later summaries/continuation.
         # Store the result bounded to the evidence entry cap (independent of a

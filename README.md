@@ -57,7 +57,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Dynamic LLM tool-loop with schema validation, permission gating, and metadata-derived per-mode tool surfaces (Build offers 23 safe read/edit/validation tools; destructive, deletion, and web tools stay unoffered by default)
 - Bounded, versioned read-through evidence cache for allowlisted read-only tool results, with fingerprint validation, path/workspace invalidation, evidence references/versions, and content-free cache events
 - Evidence-preserving, hard-bounded context compaction with structured JSON tool-result truncation, continuation hints, protected-fact/evidence-reference summaries, and content-free compaction metadata
-- Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
+- Result- and version-aware runtime safeguards: step/call limits, early collapse of repeated failing/denied calls with guidance, bounded alternating-cycle and doom-loop detection, output truncation, and parallel read-only calls
 - Project discovery (languages, frameworks, package managers, important directories, test/build commands, Git status)
 - Relevant-code retrieval (symbol search, small code sections, imports/local dependencies) instead of dumping the project
 - Project instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`) and `@file` mentions in context

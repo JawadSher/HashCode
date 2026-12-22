@@ -269,6 +269,38 @@ class EvidenceStore:
             return self._fingerprint_directory(resolved)
         return self._fingerprint_file(resolved)
 
+    def current_version(
+        self, tool: str, arguments: dict[str, Any], project_dir: str
+    ) -> str | None:
+        """Return a content-free metadata version for a cacheable call target.
+
+        The version is derived from the same resolved target path and stat
+        metadata used by :class:`EvidenceFingerprint` (plus a bounded metadata
+        digest for directories), but never reads file contents. It is therefore
+        safe to call before permission evaluation for repetition/stagnation
+        tracking. Secret, outside-project, or missing targets return ``None``.
+        """
+        if tool not in CACHEABLE_TOOLS:
+            return None
+        paths = self._target_paths(tool, arguments, project_dir)
+        if not paths or self._has_secret_target(paths):
+            return None
+        resolved = paths[0]
+        try:
+            stat = os.stat(resolved)
+        except OSError:
+            return None
+        content_hash: str | None = None
+        if os.path.isdir(resolved):
+            content_hash = self._directory_digest(resolved)
+        fingerprint = EvidenceFingerprint(
+            resolved_path=resolved,
+            mtime_ns=stat.st_mtime_ns,
+            size=stat.st_size,
+            content_hash=content_hash,
+        )
+        return fingerprint.version
+
     # -- store operations --------------------------------------------------
 
     def lookup(

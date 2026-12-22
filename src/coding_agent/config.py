@@ -149,6 +149,25 @@ AGENT_LOOP_MAX_REPEATED_CALLS: int = int(
     os.getenv("CODING_AGENT_MAX_REPEATED_CALLS", "3")
 )
 
+# Maximum number of identical failing/denied calls that may execute while the
+# target evidence and workspace version stay unchanged. Additional identical
+# attempts are blocked with a short guidance envelope instead of re-executing
+# or re-prompting.
+AGENT_LOOP_MAX_REPEATED_FAILURES: int = int(
+    os.getenv("CODING_AGENT_MAX_REPEATED_FAILURES", "1")
+)
+
+# Stop after this many repetitions of a short alternating no-progress call
+# cycle (for example A, B, A, B at the same versions).
+AGENT_LOOP_MAX_STAGNANT_CYCLES: int = int(
+    os.getenv("CODING_AGENT_MAX_STAGNANT_CYCLES", "2")
+)
+
+# Longest alternating signature cycle considered by stagnation detection.
+AGENT_LOOP_MAX_STAGNANT_CYCLE_LENGTH: int = int(
+    os.getenv("CODING_AGENT_MAX_STAGNANT_CYCLE_LENGTH", "3")
+)
+
 # Maximum size of one tool result returned to the LLM (characters).
 TOOL_OUTPUT_MAX_CHARS: int = int(
     os.getenv("CODING_AGENT_TOOL_OUTPUT_MAX_CHARS", "8000")

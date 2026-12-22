@@ -891,6 +891,323 @@ class AgentLoopRuntimeTests(unittest.TestCase):
             self.assertLessEqual(len(tool_messages[0]["content"]), 600)
             self.assertIn("truncated", tool_messages[0]["content"])
 
+    def test_loop_blocks_repeated_failure_early_and_shows_guidance(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir, max_steps=5)
+            failed = {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "name": "read_file",
+                        "arguments": json.dumps({"path": "missing.py"}),
+                    }
+                ],
+            }
+            with patch.object(
+                REGISTRY, "execute", wraps=REGISTRY.execute
+            ) as dispatch:
+                result, llm = _run_loop(
+                    [
+                        failed,
+                        failed,
+                        {"content": "The file is missing.", "tool_calls": []},
+                    ],
+                    temp_dir,
+                    session=session,
+                )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.steps, 3)
+            self.assertEqual(dispatch.call_count, 1)
+            tool_messages = [
+                json.loads(message["content"])
+                for message in llm.requests[2]
+                if message["role"] == "tool"
+            ]
+            self.assertEqual(len(tool_messages), 2)
+            self.assertFalse(tool_messages[0]["success"])
+            self.assertTrue(tool_messages[1]["repeated"])
+            self.assertEqual(tool_messages[1]["error_type"], "repeated_failure")
+            self.assertIn("blocked", tool_messages[1]["error"])
+
+    def test_loop_persistent_repeated_failure_stops_as_doom_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir, max_steps=5)
+            failed = {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "name": "read_file",
+                        "arguments": json.dumps({"path": "missing.py"}),
+                    }
+                ],
+            }
+            with patch.object(
+                REGISTRY, "execute", wraps=REGISTRY.execute
+            ) as dispatch:
+                result, _llm = _run_loop(
+                    [failed, failed, failed],
+                    temp_dir,
+                    session=session,
+                )
+            self.assertEqual(result.status, "doom_loop")
+            self.assertEqual(result.steps, 3)
+            self.assertEqual(result.tool_calls, 1)
+            self.assertEqual(dispatch.call_count, 1)
+
+    def test_loop_collapses_repeated_denial_without_reprompting(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            prompts: list[str] = []
+
+            def _reject(prompt: str) -> str:
+                prompts.append(prompt)
+                return "no"
+
+            policy = PermissionPolicy(mode="ask", input_fn=_reject)
+            rejected = {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "name": "create_file",
+                        "arguments": json.dumps(
+                            {"path": "new.txt", "content": "hello\n"}
+                        ),
+                    }
+                ],
+            }
+            result, llm = _run_loop(
+                [
+                    rejected,
+                    rejected,
+                    {"content": "The write was denied.", "tool_calls": []},
+                ],
+                temp_dir,
+                policy=policy,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.steps, 3)
+            self.assertEqual(len(prompts), 1)
+            tool_messages = [
+                json.loads(message["content"])
+                for message in llm.requests[2]
+                if message["role"] == "tool"
+            ]
+            self.assertEqual(len(tool_messages), 2)
+            self.assertTrue(tool_messages[0]["denied"])
+            self.assertNotEqual(
+                tool_messages[0].get("error_type"), "repeated_denial"
+            )
+            self.assertTrue(tool_messages[1]["repeated"])
+            self.assertTrue(tool_messages[1]["denied"])
+            self.assertEqual(tool_messages[1]["error_type"], "repeated_denial")
+            self.assertEqual(tool_messages[1]["rule"], "user_rejected")
+
+    def test_loop_detects_alternating_failure_cycle_as_doom_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            def _missing(path: str, call_id: str) -> dict:
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "name": "read_file",
+                            "arguments": json.dumps({"path": path}),
+                        }
+                    ],
+                }
+
+            session = AgentSession(project_dir=temp_dir, max_steps=8)
+            with patch.object(
+                REGISTRY, "execute", wraps=REGISTRY.execute
+            ) as dispatch:
+                result, _llm = _run_loop(
+                    [
+                        _missing("a.py", "a-1"),
+                        _missing("b.py", "b-1"),
+                        _missing("a.py", "a-2"),
+                        _missing("b.py", "b-2"),
+                        {"content": "never reached", "tool_calls": []},
+                    ],
+                    temp_dir,
+                    session=session,
+                )
+            self.assertFalse(result.completed)
+            self.assertEqual(result.status, "doom_loop")
+            self.assertLessEqual(result.steps, 4)
+            self.assertEqual(dispatch.call_count, 2)
+
+    def test_loop_detects_alternating_no_progress_cycle(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")
+            Path(temp_dir, "b.py").write_text("B = 2\n", encoding="utf-8")
+
+            def _read(path: str, call_id: str) -> dict:
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "name": "read_file",
+                            "arguments": json.dumps({"path": path}),
+                        }
+                    ],
+                }
+
+            session = AgentSession(project_dir=temp_dir, max_steps=8)
+            result, llm = _run_loop(
+                [
+                    _read("a.py", "a-1"),
+                    _read("b.py", "b-1"),
+                    _read("a.py", "a-2"),
+                    _read("b.py", "b-2"),
+                    {"content": "never reached", "tool_calls": []},
+                ],
+                temp_dir,
+                session=session,
+            )
+            self.assertFalse(result.completed)
+            self.assertEqual(result.status, "doom_loop")
+            self.assertLessEqual(result.steps, 4)
+            self.assertIn("Alternating", result.error)
+            self.assertEqual(len(llm.requests), result.steps)
+
+    def test_loop_permits_reread_after_file_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            session = AgentSession(
+                project_dir=temp_dir,
+                max_steps=6,
+                max_repeated_calls=1,
+            )
+            session.git_inspected = True
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "read-1",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "app.py"}),
+                            }
+                        ],
+                    },
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "edit-1",
+                                "name": "replace_text",
+                                "arguments": json.dumps(
+                                    {
+                                        "path": "app.py",
+                                        "old_text": "VALUE = 1",
+                                        "new_text": "VALUE = 2",
+                                    }
+                                ),
+                            }
+                        ],
+                    },
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "read-2",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "app.py"}),
+                            }
+                        ],
+                    },
+                    {"content": "Updated app.py.", "tool_calls": []},
+                ],
+                temp_dir,
+                session=session,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.steps, 4)
+            tool_messages = [
+                json.loads(message["content"])
+                for message in llm.requests[-1]
+                if message["role"] == "tool"
+            ]
+            self.assertEqual(len(tool_messages), 3)
+            self.assertIn("VALUE = 1", tool_messages[0]["result"]["content"])
+            self.assertIn("VALUE = 2", tool_messages[2]["result"]["content"])
+            self.assertNotIn("cache_hit", tool_messages[2])
+
+    def test_loop_unchanged_read_reuses_cache_without_handler_execution(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            repeated = {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "name": "read_file",
+                        "arguments": json.dumps({"path": "app.py"}),
+                    }
+                ],
+            }
+            with patch.object(
+                REGISTRY, "execute", wraps=REGISTRY.execute
+            ) as dispatch:
+                result, llm = _run_loop(
+                    [repeated, repeated, {"content": "Done.", "tool_calls": []}],
+                    temp_dir,
+                    session=AgentSession(project_dir=temp_dir, max_steps=5),
+                )
+            self.assertTrue(result.completed)
+            self.assertEqual(dispatch.call_count, 1)
+            tool_messages = [
+                json.loads(message["content"])
+                for message in llm.requests[-1]
+                if message["role"] == "tool"
+            ]
+            self.assertEqual(len(tool_messages), 2)
+            self.assertTrue(tool_messages[1]["success"])
+            self.assertTrue(tool_messages[1].get("cache_hit"))
+
+    def test_loop_per_turn_tool_call_cap_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for name in ("a.txt", "b.txt", "c.txt"):
+                Path(temp_dir, name).write_text(name, encoding="utf-8")
+            session = AgentSession(
+                project_dir=temp_dir,
+                max_steps=4,
+                max_tool_calls_per_turn=2,
+            )
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": f"call-{name}",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": name}),
+                            }
+                            for name in ("a.txt", "b.txt", "c.txt")
+                        ],
+                    },
+                    {"content": "Inspected files.", "tool_calls": []},
+                ],
+                temp_dir,
+                session=session,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.steps, 2)
+            tool_messages = [
+                json.loads(message["content"])
+                for message in llm.requests[-1]
+                if message["role"] == "tool"
+            ]
+            self.assertEqual(len(tool_messages), 3)
+            self.assertTrue(tool_messages[2].get("limit_exceeded"))
+
     def test_loop_handles_provider_error(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             result, _ = _run_loop(

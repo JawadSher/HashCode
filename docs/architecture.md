@@ -592,6 +592,9 @@ All configuration is environment-based (`.env` via python-dotenv) and lives in
 | `CODING_AGENT_MAX_STEPS` | `8` | Max loop steps |
 | `CODING_AGENT_MAX_TOOL_CALLS` | `6` | Max calls per LLM turn |
 | `CODING_AGENT_MAX_REPEATED_CALLS` | `3` | Repeated-call stop threshold |
+| `CODING_AGENT_MAX_REPEATED_FAILURES` | `1` | Identical failures/denials allowed at one version before collapse |
+| `CODING_AGENT_MAX_STAGNANT_CYCLES` | `2` | Alternating no-progress cycles before stop |
+| `CODING_AGENT_MAX_STAGNANT_CYCLE_LENGTH` | `3` | Longest alternating cycle considered stagnant |
 | `CODING_AGENT_TOOL_OUTPUT_MAX_CHARS` | `8000` | Tool result size limit |
 | `CODING_AGENT_TOOL_TIMEOUT` | `120` | Read-only tool timeout (seconds) |
 | `CODING_AGENT_DEBUG` | `0` | Emit `debug.*` decision metadata |

@@ -33,7 +33,7 @@ from ..tools.registry import (
     truncate_tool_result,
     validate_tool_arguments,
 )
-from .session import AgentSession
+from .session import AgentSession, CallAttempt
 from .tool_executor import (
     ToolCall,
     _error_envelope,
@@ -255,6 +255,58 @@ def _serialize_tool_message(envelope: dict[str, Any], max_chars: int) -> str:
         if len(serialized) <= max_chars:
             return serialized
     return serialized if len(serialized) <= max_chars else "{}"
+
+
+def _repetition_guidance(
+    call: ToolCall,
+    *,
+    reason: str,
+    count: int,
+    prior: CallAttempt | None,
+) -> dict[str, Any]:
+    """Return a concise structured envelope for a blocked repeated call."""
+    if reason == "repeated_failure":
+        detail = prior.detail if prior is not None else "error"
+        return _error_envelope(
+            call.name,
+            (
+                f"Repeated identical failing tool call blocked ({count} attempts "
+                f"at the same version; outcome: {detail}). Do not repeat this "
+                "call; change the arguments or approach, inspect updated "
+                "evidence, or report the blocker."
+            ),
+            repeated=True,
+            denied=False,
+            error_type="repeated_failure",
+            original_error_type=detail,
+        )
+    if reason == "repeated_denial":
+        detail = prior.detail if prior is not None else "denied"
+        return _error_envelope(
+            call.name,
+            (
+                f"Repeated identical denied tool call blocked ({count} attempts; "
+                f"rule: {detail}). Repeating the same call will not change the "
+                "runtime decision; choose a permitted approach or explain what "
+                "is blocked."
+            ),
+            repeated=True,
+            denied=True,
+            rule=detail,
+            reason=detail,
+            error_type="repeated_denial",
+        )
+    return _error_envelope(
+        call.name,
+        (
+            f"Repeated identical tool call detected ({count} times). "
+            "Do not repeat this call; choose a different approach or "
+            "finish with a summary."
+        ),
+        repeated=True,
+        denied=False,
+        error_type="repeated_call",
+    )
 
 
 def run_agent_loop(
@@ -608,22 +660,22 @@ def run_agent_loop(
 
         results_by_index: list[dict[str, Any] | None] = [None for _ in parsed_calls]
         executable: list[tuple[int, ToolCall]] = []
+        blocked_calls: dict[int, tuple[str, int, CallAttempt | None, str]] = {}
         repeated_count = 0
 
         for index, call in enumerate(capped_calls):
-            count = session.note_call(call.name, call.arguments)
-            if count > session.max_repeated_calls:
+            version = session.call_version(
+                call.name, call.arguments, project_dir_str
+            )
+            count, reason, prior = session.prepare_call(
+                call.name, call.arguments, version=version
+            )
+            if reason is not None:
                 repeated_count += 1
-                results_by_index[index] = _error_envelope(
-                    call.name,
-                    (
-                        f"Repeated identical tool call detected ({count} times). "
-                        "Do not repeat this call; choose a different approach or "
-                        "finish with a summary."
-                    ),
-                    repeated=True,
-                    denied=False,
+                results_by_index[index] = _repetition_guidance(
+                    call, reason=reason, count=count, prior=prior
                 )
+                blocked_calls[index] = (reason, count, prior, version)
             else:
                 executable.append((index, call))
 
@@ -648,6 +700,33 @@ def run_agent_loop(
             for (index, _call), result in zip(executable, results):
                 results_by_index[index] = result
             executed_total += len(executable)
+
+        blocked_guidance_only = bool(blocked_calls)
+        blocked_persistent = False
+        for index, call in enumerate(capped_calls):
+            if index in blocked_calls:
+                reason, _count, prior, version = blocked_calls[index]
+                _attempt, had_prior_block = session.record_blocked_attempt(
+                    call.name,
+                    call.arguments,
+                    reason=reason,
+                    version=version,
+                    prior=prior,
+                )
+                if reason not in {"repeated_failure", "repeated_denial"}:
+                    blocked_guidance_only = False
+                if had_prior_block:
+                    blocked_persistent = True
+            else:
+                session.record_call_attempt(
+                    call.name,
+                    call.arguments,
+                    results_by_index[index]
+                    or _error_envelope(
+                        call.name, "Missing tool result for this call."
+                    ),
+                    project_dir=project_dir_str,
+                )
 
         for index, call in enumerate(parsed_calls):
             result = results_by_index[index] or _error_envelope(
@@ -690,7 +769,14 @@ def run_agent_loop(
 
         session.context_tokens = estimate_message_tokens(session.messages)
 
-        if capped_calls and repeated_count == len(capped_calls) and not executable:
+        all_calls_blocked = (
+            bool(capped_calls)
+            and repeated_count == len(capped_calls)
+            and not executable
+        )
+        if all_calls_blocked and not (
+            blocked_guidance_only and not blocked_persistent
+        ):
             emit_event(
                 "agent_loop_stopped", status=AgentLoopStatus.DOOM_LOOP.value, step=step
             )
@@ -698,14 +784,41 @@ def run_agent_loop(
                 findings=(
                     content.strip()
                     or (
-                        "Agent loop stopped: the model repeated identical "
+                        "Agent loop stopped: repeated tool calls made no "
+                        "progress."
+                        if blocked_guidance_only
+                        else "Agent loop stopped: the model repeated identical "
                         "tool calls without making progress."
                     )
                 ),
                 steps=step,
                 completed=False,
                 status=AgentLoopStatus.DOOM_LOOP,
-                error="Repeated identical tool calls detected.",
+                error=(
+                    "Repeated failing or denied tool calls made no progress."
+                    if blocked_guidance_only
+                    else "Repeated identical tool calls detected."
+                ),
+                tool_calls=executed_total,
+                modified_files=list(session.modified_files),
+                deleted_paths=list(session.deleted_paths),
+                denials=list(session.denials),
+                session_allowlist=sorted(policy.session_allowlist),
+            )
+
+        if session.stagnant_cycle() is not None:
+            emit_event(
+                "agent_loop_stopped", status=AgentLoopStatus.DOOM_LOOP.value, step=step
+            )
+            return _result(
+                findings=(
+                    content.strip()
+                    or "Agent loop stopped: alternating tool calls made no progress."
+                ),
+                steps=step,
+                completed=False,
+                status=AgentLoopStatus.DOOM_LOOP,
+                error="Alternating no-progress tool calls detected.",
                 tool_calls=executed_total,
                 modified_files=list(session.modified_files),
                 deleted_paths=list(session.deleted_paths),

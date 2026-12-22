@@ -682,6 +682,32 @@ class BoundedLoopGraphTests(unittest.TestCase):
                 self.assertEqual(fake.tool_requests, 4)
                 self.assertEqual(fake.chat_calls, 0)
 
+    def test_alternating_no_progress_cycle_stops_as_doom_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "app.py"
+            target.write_text("VALUE = 1\n", encoding="utf-8")
+            (root / "other.py").write_text("OTHER = 2\n", encoding="utf-8")
+            fake = _GraphLLM(
+                [
+                    _tool_reply("read_file", {"path": "app.py"}),
+                    _tool_reply("read_file", {"path": "other.py"}),
+                    _tool_reply("read_file", {"path": "app.py"}),
+                    _tool_reply("read_file", {"path": "other.py"}),
+                    _tool_reply("read_file", {"path": "app.py"}),
+                ]
+            )
+
+            result = _invoke_graph(target=target, fake=fake, mode=BUILD)
+
+            self.assertEqual(result["agent_loop_outcome"], "doom_loop")
+            self.assertEqual(result["proposal_outcome"], "pending")
+            self.assertEqual(result["execution_status"], "agent_loop_doom_loop")
+            self.assertEqual(result["modified_files"], [])
+            self.assertFalse(result.get("proposed_changes"))
+            self.assertLessEqual(fake.tool_requests, 4)
+            self.assertEqual(fake.chat_calls, 0)
+
     def test_cancelled_loop_stops_without_proposal_calls(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir) / "app.py"
