@@ -458,10 +458,70 @@ class AgentLoopRuntimeTests(unittest.TestCase):
                 temp_dir,
             )
             self.assertEqual(result.status, "complete")
+            self.assertEqual(result.outcome, "completed_answer")
             self.assertTrue(result.completed)
             self.assertEqual(result.findings, "Nothing to explore.")
             self.assertEqual(result.steps, 1)
             self.assertEqual(len(llm.requests), 1)
+
+    def test_loop_empty_final_response_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, _llm = _run_loop(
+                [{"content": "", "tool_calls": []}],
+                temp_dir,
+            )
+            self.assertFalse(result.completed)
+            self.assertEqual(result.status, "incomplete")
+            self.assertEqual(result.outcome, "incomplete")
+            self.assertEqual(result.findings, "")
+            self.assertIn("empty", (result.error or "").lower())
+
+    def test_loop_truncated_final_response_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, _llm = _run_loop(
+                [
+                    {
+                        "content": "Partial answer without the ending",
+                        "tool_calls": [],
+                        "finish_reason": "length",
+                    }
+                ],
+                temp_dir,
+            )
+            self.assertFalse(result.completed)
+            self.assertEqual(result.status, "incomplete")
+            self.assertEqual(result.outcome, "incomplete")
+            self.assertEqual(result.findings, "Partial answer without the ending")
+            self.assertIn("truncated", (result.error or "").lower())
+
+    def test_loop_parses_blocked_and_needs_input_markers(self) -> None:
+        cases = [
+            (
+                "BLOCKED: missing deployment credentials",
+                "blocked",
+                "missing deployment credentials",
+            ),
+            (
+                "NEEDS_INPUT: Which environment should be updated?",
+                "needs_input",
+                "Which environment should be updated?",
+            ),
+        ]
+        for content, expected_outcome, expected_findings in cases:
+            with (
+                self.subTest(outcome=expected_outcome),
+                tempfile.TemporaryDirectory() as temp_dir,
+            ):
+                result, _llm = _run_loop(
+                    [{"content": content, "tool_calls": []}],
+                    temp_dir,
+                )
+                self.assertFalse(result.completed)
+                self.assertEqual(result.status, expected_outcome)
+                self.assertEqual(result.outcome, expected_outcome)
+                self.assertEqual(result.findings, expected_findings)
+                self.assertNotIn("BLOCKED:", result.findings)
+                self.assertNotIn("NEEDS_INPUT:", result.findings)
 
     def test_loop_renders_instructions_once_and_ignores_tool_catalog(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

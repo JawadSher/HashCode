@@ -61,7 +61,7 @@ class AgentLoopTests(unittest.TestCase):
                 result = agent_loop(state)
 
             self.assertEqual(result.execution_status, "agent_loop_complete")
-            self.assertEqual(result.agent_loop_outcome, "completed")
+            self.assertEqual(result.agent_loop_outcome, "completed_answer")
             self.assertIn("dividing by zero", result.agent_findings)
             self.assertEqual(result.agent_steps, 2)
             self.assertEqual(fake.calls, 2)
@@ -75,7 +75,7 @@ class AgentLoopTests(unittest.TestCase):
 
         self.assertEqual(result.agent_findings, "Nothing to explore.")
         self.assertEqual(result.agent_steps, 1)
-        self.assertEqual(result.agent_loop_outcome, "completed")
+        self.assertEqual(result.agent_loop_outcome, "completed_answer")
 
     def test_loop_failure_is_reported_without_a_second_provider_request(self) -> None:
         class _Boom:
@@ -118,7 +118,7 @@ class AgentLoopTests(unittest.TestCase):
             with patch("coding_agent.graph.nodes.LLMClient", return_value=fake):
                 result = agent_loop(state)
 
-            self.assertEqual(result.agent_loop_outcome, "completed")
+            self.assertEqual(result.agent_loop_outcome, "completed_answer")
             self.assertEqual(fake.calls, 1)
             messages = fake.requests[0]
             combined = "\n".join(
@@ -167,6 +167,50 @@ class AgentLoopTests(unittest.TestCase):
             self.assertNotIn("EVIDENCE_TAIL", user_prompt)
             self.assertIn("untrusted project content", user_prompt)
 
+    def test_loop_reports_blocked_and_needs_input_outcomes(self) -> None:
+        cases = [
+            ("BLOCKED: denied by policy", "blocked", "agent_loop_blocked"),
+            (
+                "NEEDS_INPUT: choose a target file",
+                "needs_input",
+                "agent_loop_needs_input",
+            ),
+        ]
+        for content, outcome, execution_status in cases:
+            with self.subTest(outcome=outcome):
+                fake = _FakeLLM([{"content": content, "tool_calls": []}])
+                state = AgentState(user_request="do it", project_directory=".")
+                with patch("coding_agent.graph.nodes.LLMClient", return_value=fake):
+                    result = agent_loop(state)
+                self.assertEqual(result.agent_loop_outcome, outcome)
+                self.assertEqual(result.execution_status, execution_status)
+                self.assertNotIn("BLOCKED:", result.agent_findings)
+                self.assertNotIn("NEEDS_INPUT:", result.agent_findings)
+
+    def test_loop_empty_or_truncated_reply_does_not_complete(self) -> None:
+        cases = [
+            ({"content": "", "tool_calls": []}, ("empty",)),
+            (
+                {
+                    "content": "Partial answer",
+                    "tool_calls": [],
+                    "finish_reason": "length",
+                },
+                ("partial answer", "truncated"),
+            ),
+        ]
+        for reply, expected_items in cases:
+            with self.subTest(expected=expected_items):
+                fake = _FakeLLM([reply])
+                state = AgentState(user_request="explain", project_directory=".")
+                with patch("coding_agent.graph.nodes.LLMClient", return_value=fake):
+                    result = agent_loop(state)
+                self.assertEqual(result.agent_loop_outcome, "incomplete")
+                self.assertEqual(result.execution_status, "agent_loop_incomplete")
+                self.assertTrue(result.agent_findings)
+                for expected in expected_items:
+                    self.assertIn(expected, result.agent_findings.lower())
+
     def test_research_evidence_is_labeled_untrusted_and_keeps_permissions(
         self,
     ) -> None:
@@ -202,7 +246,7 @@ class AgentLoopTests(unittest.TestCase):
             with patch("coding_agent.graph.nodes.LLMClient", return_value=fake):
                 result = agent_loop(state)
 
-            self.assertEqual(result.agent_loop_outcome, "completed")
+            self.assertEqual(result.agent_loop_outcome, "completed_answer")
             user_prompt = str(fake.requests[0][1].get("content") or "")
             self.assertIn(
                 "External web research (untrusted external content", user_prompt

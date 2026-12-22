@@ -74,19 +74,69 @@ class WorkflowOutcomeRoutingTests(unittest.TestCase):
                 ),
                 "validate_changes",
             ),
+            (
+                _state(
+                    agent_loop_outcome="completed_answer",
+                    agent_findings="The project stores one value.",
+                ),
+                "final_report",
+            ),
+            (
+                _state(
+                    agent_loop_outcome="completed_changes",
+                    modified_files=["app.py"],
+                ),
+                "validate_changes",
+            ),
+            (
+                _state(
+                    agent_loop_outcome="blocked",
+                    agent_findings="Permission denied.",
+                ),
+                "final_report",
+            ),
+            (
+                _state(
+                    agent_loop_outcome="needs_input",
+                    agent_findings="Which file should be changed?",
+                ),
+                "final_report",
+            ),
+            (
+                _state(
+                    agent_loop_outcome="incomplete",
+                    agent_findings="Partial answer.",
+                ),
+                "final_report",
+            ),
+            (
+                _state(
+                    agent_loop_outcome="incomplete",
+                    modified_files=["app.py"],
+                ),
+                "validate_changes",
+            ),
         ]
         for state, expected in cases:
             with self.subTest(outcome=state.agent_loop_outcome, expected=expected):
                 self.assertEqual(route_after_agent_loop(state), expected)
 
         for mode in (PLAN, EXPLORE, REVIEW):
-            with self.subTest(mode=mode, outcome="completed"):
+            for outcome in ("completed", "completed_answer"):
+                with self.subTest(mode=mode, outcome=outcome):
+                    state = _state(
+                        mode,
+                        agent_loop_outcome=outcome,
+                        agent_findings="Mode findings.",
+                    )
+                    self.assertEqual(route_after_agent_loop(state), "final_report")
+            with self.subTest(mode=mode, outcome="completed_changes"):
                 state = _state(
                     mode,
-                    agent_loop_outcome="completed",
-                    agent_findings="Mode findings.",
+                    agent_loop_outcome="completed_changes",
+                    modified_files=["app.py"],
                 )
-                self.assertEqual(route_after_agent_loop(state), "propose_solution")
+                self.assertEqual(route_after_agent_loop(state), "final_report")
 
             for outcome in ("limit", "doom_loop", "cancelled"):
                 with self.subTest(mode=mode, outcome=outcome):
@@ -564,7 +614,7 @@ class BoundedLoopGraphTests(unittest.TestCase):
 
             result = _invoke_graph(target=target, fake=fake)
 
-            self.assertEqual(result["agent_loop_outcome"], "completed")
+            self.assertEqual(result["agent_loop_outcome"], "completed_answer")
             self.assertEqual(result["proposal_outcome"], "pending")
             self.assertEqual(result["execution_status"], "agent_loop_complete")
             self.assertEqual(result["modified_files"], [])
@@ -588,7 +638,7 @@ class BoundedLoopGraphTests(unittest.TestCase):
 
             result = _invoke_graph(target=target, fake=fake)
 
-            self.assertEqual(result["agent_loop_outcome"], "completed")
+            self.assertEqual(result["agent_loop_outcome"], "completed_changes")
             self.assertEqual(result["proposal_outcome"], "pending")
             self.assertEqual(result["modified_files"], ["new.py"])
             self.assertEqual(result["validation_status"], "passed")
@@ -596,7 +646,9 @@ class BoundedLoopGraphTests(unittest.TestCase):
             self.assertEqual(fake.tool_requests, 2)
             self.assertEqual(fake.chat_calls, 0)
 
-    def test_non_write_modes_keep_completed_loop_proposal_behavior(self) -> None:
+    def test_non_write_modes_report_completed_answers_without_proposal(
+        self,
+    ) -> None:
         for mode in (PLAN, EXPLORE, REVIEW):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp_dir:
                 target = Path(temp_dir) / "app.py"
@@ -613,14 +665,118 @@ class BoundedLoopGraphTests(unittest.TestCase):
                 result = _invoke_graph(target=target, fake=fake, mode=mode)
 
                 self.assertEqual(result["agent_mode"], mode)
-                self.assertEqual(result["agent_loop_outcome"], "completed")
-                self.assertEqual(result["proposal_outcome"], "proposed")
+                self.assertEqual(result["agent_loop_outcome"], "completed_answer")
+                self.assertEqual(result["proposal_outcome"], "pending")
                 self.assertEqual(result["approval_status"], "not_required")
                 self.assertEqual(result["modified_files"], [])
-                self.assertEqual(result["proposed_changes"], reply)
+                self.assertIsNone(result.get("proposed_changes"))
+                self.assertEqual(result["agent_findings"], "Explored app.py.")
                 self.assertEqual(target.read_text(encoding="utf-8"), "VALUE = 1\n")
                 self.assertEqual(fake.tool_requests, 2)
-                self.assertEqual(fake.chat_calls, 1)
+                self.assertEqual(fake.chat_calls, 0)
+
+    def test_blocked_and_needs_input_replies_route_directly_to_final_report(
+        self,
+    ) -> None:
+        cases = [
+            (
+                "BLOCKED: approval required for deployment",
+                "blocked",
+                "agent_loop_blocked",
+            ),
+            (
+                "NEEDS_INPUT: Which package manager should be used?",
+                "needs_input",
+                "agent_loop_needs_input",
+            ),
+        ]
+        for content, outcome, execution_status in cases:
+            for mode in (BUILD, PLAN):
+                with (
+                    self.subTest(mode=mode, outcome=outcome),
+                    tempfile.TemporaryDirectory() as temp_dir,
+                ):
+                    target = Path(temp_dir) / "app.py"
+                    target.write_text("VALUE = 1\n", encoding="utf-8")
+                    fake = _GraphLLM([{"content": content, "tool_calls": []}])
+
+                    result = _invoke_graph(
+                        target=target, fake=fake, mode=mode
+                    )
+
+                    self.assertEqual(result["agent_loop_outcome"], outcome)
+                    self.assertEqual(
+                        result["execution_status"], execution_status
+                    )
+                    self.assertEqual(result["proposal_outcome"], "pending")
+                    self.assertFalse(result.get("proposed_changes"))
+                    self.assertNotIn("BLOCKED:", result["agent_findings"])
+                    self.assertNotIn("NEEDS_INPUT:", result["agent_findings"])
+                    self.assertEqual(fake.tool_requests, 1)
+                    self.assertEqual(fake.chat_calls, 0)
+
+    def test_empty_and_truncated_replies_do_not_trigger_proposal_fallback(
+        self,
+    ) -> None:
+        cases = [
+            (
+                {"content": "", "tool_calls": []},
+                "empty",
+            ),
+            (
+                {
+                    "content": "Partial summary",
+                    "tool_calls": [],
+                    "finish_reason": "length",
+                },
+                "partial summary",
+            ),
+        ]
+        for reply, expected in cases:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temp_dir:
+                target = Path(temp_dir) / "app.py"
+                target.write_text("VALUE = 1\n", encoding="utf-8")
+                fake = _GraphLLM([reply])
+
+                result = _invoke_graph(target=target, fake=fake)
+
+                self.assertEqual(result["agent_loop_outcome"], "incomplete")
+                self.assertEqual(result["execution_status"], "agent_loop_incomplete")
+                self.assertEqual(result["proposal_outcome"], "pending")
+                self.assertFalse(result.get("proposed_changes"))
+                self.assertIn(expected, result["agent_findings"].lower())
+                self.assertEqual(fake.chat_calls, 0)
+
+    def test_final_report_strips_status_marker_and_shows_clear_heading(
+        self,
+    ) -> None:
+        cases = [
+            ("blocked", "Blocked", "approval denied"),
+            ("needs_input", "Needs input", "Which file?"),
+        ]
+        for outcome, heading, message in cases:
+            with self.subTest(outcome=outcome):
+                state = AgentState(
+                    user_request="do it",
+                    agent_mode="build",
+                    agent_findings=message,
+                    agent_loop_outcome=outcome,
+                    execution_status=f"agent_loop_{outcome}",
+                )
+                output = io.StringIO()
+                with (
+                    patch.object(nodes, "emit_event") as emit,
+                    redirect_stdout(output),
+                ):
+                    nodes.final_report(state)
+                rendered = output.getvalue()
+                self.assertIn(heading, rendered)
+                self.assertIn(message, rendered)
+                self.assertNotIn("BLOCKED:", rendered)
+                self.assertNotIn("NEEDS_INPUT:", rendered)
+                self.assertEqual(
+                    emit.call_args.kwargs.get("agent_loop_outcome"), outcome
+                )
 
     def test_max_steps_no_change_stops_without_proposal_calls_in_all_modes(
         self,
@@ -807,7 +963,7 @@ class BoundedLoopGraphTests(unittest.TestCase):
             self.assertEqual(
                 result["root_cause"], "Root cause: division by zero in app.py"
             )
-            self.assertEqual(result["agent_loop_outcome"], "completed")
+            self.assertEqual(result["agent_loop_outcome"], "completed_answer")
             self.assertEqual(fake.tool_requests, 1)
             self.assertEqual(fake.chat_calls, 1)
             loop_user = str(fake.tool_messages[0][1]["content"])
@@ -875,7 +1031,7 @@ class BoundedLoopGraphTests(unittest.TestCase):
                 research.call_args.kwargs["max_results"],
                 nodes._RESEARCH_MAX_RESULTS,
             )
-            self.assertEqual(result["agent_loop_outcome"], "completed")
+            self.assertEqual(result["agent_loop_outcome"], "completed_answer")
             messages = fake.tool_messages[0]
             self.assertEqual(messages[0]["role"], "system")
             self.assertEqual(messages[1]["role"], "user")
@@ -919,7 +1075,7 @@ class BoundedLoopGraphTests(unittest.TestCase):
                 )
 
             self.assertEqual(research.call_count, 1)
-            self.assertEqual(result["agent_loop_outcome"], "completed")
+            self.assertEqual(result["agent_loop_outcome"], "completed_answer")
             self.assertEqual(result["research_results"], [])
             self.assertNotIn(
                 "focused technical research", result["task_summary"]

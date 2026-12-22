@@ -1323,8 +1323,39 @@ def agent_loop(state: AgentState) -> AgentState:
             "automatic fallback.",
         )
     elif result.status == AgentLoopStatus.COMPLETE:
-        state.agent_loop_outcome = AgentLoopOutcome.COMPLETED.value
+        if (
+            getattr(result, "outcome", "") == AgentLoopOutcome.COMPLETED_CHANGES.value
+            or result.modified_files
+            or result.deleted_paths
+        ):
+            state.agent_loop_outcome = AgentLoopOutcome.COMPLETED_CHANGES.value
+        else:
+            state.agent_loop_outcome = AgentLoopOutcome.COMPLETED_ANSWER.value
         state.execution_status = "agent_loop_complete"
+    elif result.status == AgentLoopStatus.BLOCKED:
+        state.agent_loop_outcome = AgentLoopOutcome.BLOCKED.value
+        state.execution_status = "agent_loop_blocked"
+        append_task_summary(
+            state,
+            "Agent loop reported a blocker; no automatic proposal fallback "
+            "was attempted.",
+        )
+    elif result.status == AgentLoopStatus.NEEDS_INPUT:
+        state.agent_loop_outcome = AgentLoopOutcome.NEEDS_INPUT.value
+        state.execution_status = "agent_loop_needs_input"
+        append_task_summary(
+            state,
+            "Agent loop requested user input; no automatic proposal fallback "
+            "was attempted.",
+        )
+    elif result.status == AgentLoopStatus.INCOMPLETE:
+        state.agent_loop_outcome = AgentLoopOutcome.INCOMPLETE.value
+        state.execution_status = "agent_loop_incomplete"
+        append_task_summary(
+            state,
+            "Agent loop did not produce a complete final answer; partial "
+            "findings reported without automatic fallback.",
+        )
     else:
         state.agent_loop_outcome = AgentLoopOutcome.FAILED.value
         detail = result.error or f"unexpected loop status {result.status}"
@@ -1344,6 +1375,15 @@ def agent_loop(state: AgentState) -> AgentState:
         state.agent_findings = (
             f"Agent loop stopped before completion: {result.error}"
         )
+    elif (
+        state.agent_loop_outcome == AgentLoopOutcome.INCOMPLETE.value
+        and result.error
+    ):
+        notice = f"Agent loop did not complete: {result.error}"
+        if state.agent_findings.strip():
+            state.agent_findings = f"{state.agent_findings}\n\n{notice}"
+        else:
+            state.agent_findings = notice
 
     emit_event(
         "agent_loop_complete",
@@ -1352,6 +1392,7 @@ def agent_loop(state: AgentState) -> AgentState:
             if isinstance(result.status, AgentLoopStatus)
             else str(result.status)
         ),
+        outcome=state.agent_loop_outcome,
         steps=result.steps,
         tool_calls=result.tool_calls,
         modified_files=list(result.modified_files),
@@ -2578,22 +2619,38 @@ def final_report(state: AgentState) -> AgentState:
         f"deleted paths={len(state.deleted_paths)}.",
     )
     remaining = _remaining_issues(state)
+    loop_outcome = state.agent_loop_outcome
+    loop_heading = ""
+    if loop_outcome == AgentLoopOutcome.BLOCKED.value:
+        loop_heading = "Blocked"
+    elif loop_outcome == AgentLoopOutcome.NEEDS_INPUT.value:
+        loop_heading = "Needs input"
+    elif loop_outcome == AgentLoopOutcome.INCOMPLETE.value:
+        loop_heading = "Incomplete"
     if not mode.allows_writes:
         output = (
             state.proposed_changes or state.agent_findings or "No output produced."
         ).strip()
-        render_response(output, heading=f"{mode.title} response")
-    elif (
-        state.agent_findings.strip()
-        and not state.modified_files
-        and not state.deleted_paths
-        and not state.proposed_changes
+        render_response(output, heading=loop_heading or f"{mode.title} response")
+    elif state.agent_findings.strip() and (
+        (
+            not state.modified_files
+            and not state.deleted_paths
+            and not state.proposed_changes
+        )
+        or loop_outcome
+        in {
+            AgentLoopOutcome.BLOCKED.value,
+            AgentLoopOutcome.NEEDS_INPUT.value,
+            AgentLoopOutcome.INCOMPLETE.value,
+        }
     ):
-        render_response(state.agent_findings)
+        render_response(state.agent_findings, heading=loop_heading)
     render_task_summary(state)
     emit_event(
         "final_report",
         agent_mode=mode.name,
+        agent_loop_outcome=state.agent_loop_outcome,
         modified_files=state.modified_files,
         deleted_paths=state.deleted_paths,
         created_files=created_paths,

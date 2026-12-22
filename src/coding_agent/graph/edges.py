@@ -80,8 +80,37 @@ def route_after_agent_loop(state: AgentState) -> str:
         # Provider/response failures terminate directly; do not fall through
         # into proposal or edit-generation calls.
         return "final_report"
+    if outcome == AgentLoopOutcome.COMPLETED_ANSWER.value:
+        # A substantive final answer with no tool-loop changes is already the
+        # user-facing response in every mode; no extra proposal call is needed.
+        return "final_report"
+    if outcome == AgentLoopOutcome.COMPLETED_CHANGES.value:
+        # Applied changes must still be validated in write-capable modes.
+        return (
+            "validate_changes"
+            if mode_allows_writes(state.agent_mode)
+            else "final_report"
+        )
+    if outcome in {
+        AgentLoopOutcome.BLOCKED.value,
+        AgentLoopOutcome.NEEDS_INPUT.value,
+    }:
+        # Blocked/needs-input replies are already explicit final outcomes; show
+        # them directly without automatic proposal/edit fallback.
+        return "final_report"
+    if outcome == AgentLoopOutcome.INCOMPLETE.value:
+        # An empty or truncated final reply is not a success. Preserve the
+        # safeguard rule: validate applied changes, otherwise report partial
+        # status directly.
+        return (
+            "validate_changes"
+            if changed and mode_allows_writes(state.agent_mode)
+            else "final_report"
+        )
     if outcome == AgentLoopOutcome.COMPLETED.value:
         if not mode_allows_writes(state.agent_mode):
+            if state.agent_findings.strip():
+                return "final_report"
             return "propose_solution"
         if changed:
             return "validate_changes"

@@ -943,9 +943,11 @@ class AgentModeGraphTests(unittest.TestCase):
             self.assertEqual(result["agent_mode"], PLAN)
             self.assertEqual(result["approval_status"], "not_required")
             self.assertEqual(result["modified_files"], [])
-            self.assertIn("Plan: keep VALUE = 1", result["proposed_changes"])
+            self.assertEqual(result["agent_loop_outcome"], "completed_answer")
+            self.assertEqual(result["agent_findings"], "Explored app.py.")
+            self.assertIsNone(result.get("proposed_changes"))
             self.assertFalse((Path(temp_dir) / "planned.py").exists())
-            self.assertEqual(llm.chat_calls, 1)
+            self.assertEqual(llm.chat_calls, 0)
 
 
 def nodes_graph_invoke(initial_state: dict) -> dict:

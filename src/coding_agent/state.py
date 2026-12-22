@@ -15,7 +15,14 @@ class AgentLoopOutcome(StrEnum):
 
     PENDING = "pending"
     SKIPPED = "skipped"
+    # Legacy completed value retained for backward compatibility with manually
+    # constructed states and older checkpoints.
     COMPLETED = "completed"
+    COMPLETED_ANSWER = "completed_answer"
+    COMPLETED_CHANGES = "completed_changes"
+    BLOCKED = "blocked"
+    NEEDS_INPUT = "needs_input"
+    INCOMPLETE = "incomplete"
     LIMIT = "limit"
     DOOM_LOOP = "doom_loop"
     CANCELLED = "cancelled"
@@ -42,7 +49,18 @@ class ApplyOutcome(StrEnum):
 
 
 AgentLoopOutcomeValue = Literal[
-    "pending", "skipped", "completed", "limit", "doom_loop", "cancelled", "failed"
+    "pending",
+    "skipped",
+    "completed",
+    "completed_answer",
+    "completed_changes",
+    "blocked",
+    "needs_input",
+    "incomplete",
+    "limit",
+    "doom_loop",
+    "cancelled",
+    "failed",
 ]
 ProposalOutcomeValue = Literal["pending", "proposed", "failed"]
 ApplyOutcomeValue = Literal[
@@ -198,7 +216,9 @@ class AgentState(BaseModel):
     agent_loop_outcome: AgentLoopOutcomeValue = Field(
         default=AgentLoopOutcome.PENDING.value,
         description=(
-            "pending | skipped | completed | limit | doom_loop | cancelled | failed"
+            "pending | skipped | completed | completed_answer | "
+            "completed_changes | blocked | needs_input | incomplete | limit | "
+            "doom_loop | cancelled | failed"
         ),
     )
     proposal_outcome: ProposalOutcomeValue = Field(

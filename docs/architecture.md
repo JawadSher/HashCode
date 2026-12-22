@@ -102,9 +102,21 @@ questions, and general questions without project references route to
 `direct_response`; anything with a path, mention, file name, error, coding
 verb, or project term routes to `analyze_request` → `inspect_project`. Project
 cues always win, so a greeting attached to real work never skips project
-analysis. In Build mode, a completed tool-loop answer without file changes
-routes straight to `final_report` and is rendered without extra proposal or
-operation-generation LLM calls.
+analysis. A completed tool-loop answer without file changes routes straight to
+`final_report` in every mode and is rendered without extra proposal or
+operation-generation LLM calls; Build completions that applied changes still
+route through `validate_changes`.
+
+The dynamic loop distinguishes explicit outcomes on `AgentState`:
+`completed_answer` (substantive answer, no changes), `completed_changes`
+(changes applied, validation still required), `blocked` / `needs_input`
+(explicit user-facing stop), and `incomplete` (empty or length-truncated final
+reply, never treated as success). In its final no-tool reply the model may
+start with a documented `BLOCKED: <reason>` or `NEEDS_INPUT: <question>`
+marker; the runtime parses and strips it before display. Plain text without a
+marker remains a completed answer, and the prompts never request hidden
+reasoning or chain-of-thought. Safeguard stops (`limit`, `doom_loop`,
+`cancelled`, `failed`) keep their no-fallback behavior.
 
 ```mermaid
 flowchart TD
