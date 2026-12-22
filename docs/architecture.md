@@ -344,8 +344,15 @@ session allowlist.
   within a token budget.
 - **Compaction and bounded prompts** (`compaction.py`): estimates tokens and,
   near the budget, summarizes older runtime turns while preserving the system
-  prompt, original request, recent turns, user constraints, inspected/changed
-  files, pending operations, approvals, tests, denials, and execution status.
+  prompt, original request, recent turns, user constraints, security/permission
+  decisions, inspected/changed/deleted files, pending operations, approvals,
+  denials, unresolved errors, tests/lint/validation results, active evidence
+  references/versions, and execution status while stripping provider reasoning
+  fields. Tool results are truncated field-aware into valid JSON envelopes with
+  explicit markers and continuation hints, never by slicing serialized JSON.
+  `enforce_context_budget()` performs a hard post-assembly check before every
+  LLM request, bounding oversized initial instructions/evidence, tool payloads,
+  and retained turns (with markers) and reporting only content-free metadata.
   `assemble_bounded_prompt()` also bounds manual classic prompts (proposal,
   operation generation, and error investigation) by weighting sections,
   marking truncated sections explicitly, and clamping the complete prompt to

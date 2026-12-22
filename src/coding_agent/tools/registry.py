@@ -255,22 +255,391 @@ def tool_error_result(
     return envelope
 
 
+_TOOL_TRUNCATION_MARKER = "... [truncated]"
+_TOOL_TRUNCATION_CONTINUATION = (
+    "Result truncated; use read_file_lines/search_in_file for a targeted slice "
+    "or the evidence_ref for the full bounded evidence result."
+)
+_TOOL_TRUNCATION_CONTINUATION_SHORT = (
+    "Truncated; use read_file_lines or evidence_ref."
+)
+_CORE_ENVELOPE_KEYS = (
+    "success",
+    "tool",
+    "error",
+    "error_type",
+    "denied",
+    "rule",
+    "reason",
+)
+_OPTIONAL_SMALL_KEYS = (
+    "cache_hit",
+    "cache_source",
+    "evidence_ref",
+    "evidence_version",
+    "permission",
+    "decision",
+    "approval_required",
+    "risk",
+    "approved",
+    "stage",
+    "target",
+    "duration_ms",
+)
+
+
+def _safe_json_len(value: Any) -> int:
+    try:
+        return len(json.dumps(value, default=str))
+    except (TypeError, ValueError):
+        return len(str(value))
+
+
+def _bound_meta_text(text: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= len(_TOOL_TRUNCATION_MARKER):
+        return text[:max_chars]
+    return text[: max_chars - len(_TOOL_TRUNCATION_MARKER)] + _TOOL_TRUNCATION_MARKER
+
+
+def _result_payload(result: Any) -> tuple[dict[str, Any], str]:
+    """Split a tool result into small metadata fields and textual payload."""
+    if isinstance(result, dict):
+        small: dict[str, Any] = {}
+        payload_parts: list[tuple[str, str]] = []
+        for key, value in result.items():
+            if key in {"truncated", "continuation", "original_chars", "shown_chars"}:
+                continue
+            if key == "preview":
+                if isinstance(value, str):
+                    payload_parts.append((key, value))
+                continue
+            if isinstance(value, str):
+                if len(value) > 120:
+                    payload_parts.append((key, value))
+                else:
+                    small[key] = value
+            else:
+                encoded = json.dumps(value, default=str)
+                if len(encoded) > 160:
+                    payload_parts.append((key, encoded))
+                else:
+                    small[key] = value
+        if payload_parts:
+            if len(payload_parts) == 1:
+                return small, payload_parts[0][1]
+            return (
+                small,
+                "\n".join(f"{key}: {value}" for key, value in payload_parts),
+            )
+        # All fields were individually small, but the combined object may still
+        # be too large; fall back to its compact serialization.
+        encoded = json.dumps(result, default=str)
+        if len(encoded) > 160:
+            return {}, encoded
+        return small, encoded
+    if isinstance(result, str):
+        return {}, result
+    if result is None:
+        return {}, ""
+    return {}, json.dumps(result, default=str)
+
+
 def truncate_tool_result(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
-    """Limit the serialized size of a tool result while keeping valid JSON."""
+    """Bound one tool envelope without slicing its serialized JSON.
+
+    The result keeps the envelope valid and preserves operational metadata
+    (``success``, ``tool``, ``error``/``error_type``, denial and permission
+    fields, cache/evidence references) while replacing oversized payloads with a
+    structured excerpt, explicit truncation marker, and continuation metadata.
+    """
     if max_chars <= 0:
         return envelope
-    serialized = json.dumps(envelope, default=str)
+    try:
+        serialized = json.dumps(envelope, default=str)
+    except (TypeError, ValueError):
+        envelope = {
+            "success": False,
+            "tool": str(envelope.get("tool") or "tool"),
+            "error": "Tool result was not JSON serializable.",
+            "result": None,
+            "truncated": False,
+        }
+        serialized = json.dumps(envelope, default=str)
     if len(serialized) <= max_chars:
         return envelope
-    preview_budget = max(200, max_chars - 300)
-    return {
-        **envelope,
-        "result": {
-            "preview": serialized[:preview_budget],
-            "truncated": True,
-        },
-        "truncated": True,
+
+    base: dict[str, Any] = {
+        key: value for key, value in envelope.items() if key != "result"
     }
+    max_meta_string = max(80, max_chars // 3)
+    for key, value in list(base.items()):
+        if isinstance(value, str):
+            if len(value) > max_meta_string:
+                base[key] = _bound_meta_text(value, max_meta_string)
+        elif not isinstance(value, (int, float, bool, type(None))):
+            encoded = json.dumps(value, default=str)
+            if len(encoded) > max_meta_string:
+                base[key] = _bound_meta_text(encoded, max_meta_string)
+
+    small_fields, source = _result_payload(envelope.get("result"))
+    total_chars = len(source)
+
+    def _build(preview_chars: int) -> dict[str, Any]:
+        shown = max(0, min(total_chars, preview_chars))
+        excerpt = source[:shown]
+        if shown < total_chars:
+            excerpt = excerpt.rstrip() + _TOOL_TRUNCATION_MARKER
+        result_body = dict(small_fields)
+        result_body.update(
+            {
+                "preview": excerpt,
+                "truncated": True,
+                "original_chars": total_chars,
+                "shown_chars": shown,
+                "continuation": _TOOL_TRUNCATION_CONTINUATION,
+            }
+        )
+        return {**base, "result": result_body, "truncated": True}
+
+    zero_preview = _build(0)
+    if _safe_json_len(zero_preview) <= max_chars:
+        # Binary-search the largest excerpt that still fits the exact cap.
+        low, high = 0, min(total_chars, max_chars)
+        best = zero_preview
+        while low <= high:
+            middle = (low + high) // 2
+            candidate = _build(middle)
+            if _safe_json_len(candidate) <= max_chars:
+                best = candidate
+                low = middle + 1
+            else:
+                high = middle - 1
+        return best
+
+    # Even an empty excerpt is too large: minimize optional metadata while
+    # preserving the core status/error/denial fields.
+    minimal_result = {
+        "preview": _TOOL_TRUNCATION_MARKER,
+        "truncated": True,
+        "original_chars": total_chars,
+        "shown_chars": 0,
+        "continuation": _TOOL_TRUNCATION_CONTINUATION,
+    }
+    minimal_base: dict[str, Any] = {}
+    for key in _CORE_ENVELOPE_KEYS:
+        if key in base:
+            value = base[key]
+            if isinstance(value, str):
+                value = _bound_meta_text(value, 80)
+            minimal_base[key] = value
+    for key in _OPTIONAL_SMALL_KEYS:
+        if key in base and isinstance(base[key], (bool, int, float, type(None))):
+            minimal_base[key] = base[key]
+    if "evidence_ref" in base and "evidence_ref" not in minimal_base:
+        minimal_base["evidence_ref"] = base["evidence_ref"]
+    if "evidence_version" in base and "evidence_version" not in minimal_base:
+        minimal_base["evidence_version"] = base["evidence_version"]
+    minimal = {**minimal_base, "result": minimal_result, "truncated": True}
+    if _safe_json_len(minimal) <= max_chars:
+        return minimal
+
+    # Extremely small caps: progressively drop optional metadata and bound
+    # core status/error/denial strings until the exact serialized envelope
+    # fits. Still valid structured JSON with an explicit marker.
+    def _compact_candidate(
+        limit: int,
+        *,
+        include_cont: bool,
+        include_evidence: bool,
+        include_optional: bool,
+        include_result_meta: bool,
+        include_result: bool = True,
+        include_small: bool = True,
+    ) -> dict[str, Any]:
+        bound = max(1, int(limit))
+        candidate: dict[str, Any] = {
+            "success": bool(envelope.get("success", False)),
+            "tool": _bound_meta_text(str(envelope.get("tool") or "tool"), max(24, bound)),
+        }
+        if base.get("error") not in (None, ""):
+            candidate["error"] = _bound_meta_text(str(base["error"]), bound)
+        for key in ("error_type", "denied", "rule", "reason"):
+            if key not in base:
+                continue
+            value = base[key]
+            if value in (None, ""):
+                continue
+            if isinstance(value, str):
+                key_limit = max(bound, 24) if key == "error_type" else bound
+                if key == "rule":
+                    key_limit = max(key_limit, min(len(value), 64))
+                candidate[key] = _bound_meta_text(value, key_limit)
+            else:
+                candidate[key] = value
+        if include_evidence:
+            for key in ("evidence_ref", "evidence_version"):
+                if key in base:
+                    candidate[key] = base[key]
+        if include_optional:
+            for key in _OPTIONAL_SMALL_KEYS:
+                if key in ("evidence_ref", "evidence_version"):
+                    continue
+                if key in base and isinstance(base[key], (bool, int, float, type(None))):
+                    candidate[key] = base[key]
+        candidate["truncated"] = True
+        if include_result:
+            result_body: dict[str, Any] = (
+                dict(small_fields) if include_small else {}
+            )
+            result_body.update(
+                {
+                    "preview": _TOOL_TRUNCATION_MARKER,
+                    "truncated": True,
+                }
+            )
+            if include_cont:
+                result_body["continuation"] = _TOOL_TRUNCATION_CONTINUATION_SHORT
+            if include_result_meta:
+                result_body["original_chars"] = total_chars
+                result_body["shown_chars"] = 0
+            candidate["result"] = result_body
+        elif total_chars == 0:
+            candidate["result"] = None
+        else:
+            candidate["result"] = {
+                "preview": _TOOL_TRUNCATION_MARKER,
+                "truncated": True,
+            }
+        return candidate
+
+    limits = []
+    for candidate_limit in (max_meta_string, 80, 64, 48, 36, 28, 22, 16, 12, 8, 4):
+        if candidate_limit > 0 and candidate_limit not in limits:
+            limits.append(candidate_limit)
+    attempts = (
+        (True, True, True, True, True),
+        (True, True, False, True, True),
+        (True, True, False, False, True),
+        (False, True, False, False, True),
+        (False, False, False, False, True),
+        (True, False, False, False, True),
+        (False, True, False, False, False),
+        (False, False, False, False, False),
+    )
+    for limit in limits:
+        for (
+            include_cont,
+            include_ev,
+            include_opt,
+            include_meta,
+            include_small,
+        ) in attempts:
+            candidate = _compact_candidate(
+                limit,
+                include_cont=include_cont,
+                include_evidence=include_ev,
+                include_optional=include_opt,
+                include_result_meta=include_meta,
+                include_small=include_small,
+            )
+            if _safe_json_len(candidate) <= max_chars:
+                return candidate
+    if total_chars == 0:
+        for limit in limits:
+            candidate = _compact_candidate(
+                limit,
+                include_cont=False,
+                include_evidence=False,
+                include_optional=False,
+                include_result_meta=False,
+                include_result=False,
+                include_small=False,
+            )
+            if _safe_json_len(candidate) <= max_chars:
+                return candidate
+    # Absolute last resort for tiny caps: retain status and marker structure
+    # with minimal values (still valid JSON, never a sliced document).
+    marker_variants: tuple[dict[str, Any] | None, ...] = (
+        {"preview": _TOOL_TRUNCATION_MARKER, "truncated": True},
+        {"preview": _TOOL_TRUNCATION_MARKER},
+        {"preview": "..."},
+        None,
+    )
+    for dropped in (
+        (),
+        ("reason",),
+        ("reason", "error"),
+        ("reason", "error", "rule"),
+        ("reason", "error", "error_type"),
+        ("reason", "error", "rule", "error_type"),
+    ):
+        for limit in (24, 16, 12, 8, 4, 2, 1):
+            for marker_result in marker_variants:
+                candidate: dict[str, Any] = {
+                    "success": bool(envelope.get("success", False)),
+                    "tool": _bound_meta_text(
+                        str(envelope.get("tool") or "tool"),
+                        max(limit, 32),
+                    ),
+                    "truncated": True,
+                }
+                if "error" not in dropped and base.get("error") not in (None, ""):
+                    candidate["error"] = _bound_meta_text(str(base["error"]), limit)
+                for key in ("error_type", "denied", "rule", "reason"):
+                    if key in dropped:
+                        continue
+                    value = base.get(key)
+                    if value in (None, ""):
+                        continue
+                    if isinstance(value, str):
+                        key_limit = max(limit, 24) if key == "error_type" else limit
+                        if key == "rule":
+                            key_limit = max(key_limit, min(len(value), 64))
+                        candidate[key] = _bound_meta_text(value, key_limit)
+                    else:
+                        candidate[key] = value
+                if marker_result is not None:
+                    candidate["result"] = marker_result
+                if _safe_json_len(candidate) <= max_chars:
+                    return candidate
+    success_flag = bool(envelope.get("success", False))
+    tool_text = _bound_meta_text(str(envelope.get("tool") or "tool"), 32)
+    denied_flag = bool(base.get("denied"))
+    tiny_candidates: list[dict[str, Any]] = []
+    if denied_flag:
+        tiny_candidates.append(
+            {
+                "success": success_flag,
+                "tool": tool_text,
+                "truncated": True,
+                "denied": True,
+            }
+        )
+    tiny_candidates.extend(
+        [
+            {
+                "success": success_flag,
+                "tool": tool_text,
+                "truncated": True,
+            },
+            {
+                "success": success_flag,
+                "truncated": True,
+                **({"denied": True} if denied_flag else {}),
+            },
+            {"success": success_flag, "truncated": True},
+            {"truncated": True},
+            {},
+        ]
+    )
+    for candidate in tiny_candidates:
+        if _safe_json_len(candidate) <= max_chars:
+            return candidate
+    return {}
 
 
 def _elapsed_ms(started: float) -> int:

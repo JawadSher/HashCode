@@ -843,10 +843,26 @@ def execute_tool_call(
         if call.name in _GIT_INSPECTION_TOOLS:
             session.git_inspected = True
         _record_side_effect(session, call, envelope.get("result"))
-        # Cache successful read-only results for read-through reuse.
-        session.evidence_store.store(
-            call.name, effective_arguments, project_dir, envelope
+        # Cache successful read-only results for read-through reuse and expose a
+        # non-sensitive evidence reference for later summaries/continuation.
+        # Store the result bounded to the evidence entry cap (independent of a
+        # tighter model-facing cap) so large read results still resolve.
+        if call.name in CACHEABLE_TOOLS:
+            store_envelope = truncate_tool_result(
+                envelope,
+                max(1, int(session.evidence_store.max_entry_chars)),
+            )
+        else:
+            store_envelope = envelope
+        evidence_ref = session.evidence_store.store(
+            call.name, effective_arguments, project_dir, store_envelope
         )
+        if evidence_ref:
+            envelope = dict(envelope)
+            envelope["evidence_ref"] = evidence_ref
+            version = session.evidence_store.version_for(evidence_ref)
+            if version:
+                envelope["evidence_version"] = version
         # Invalidate cached evidence affected by mutations. Path-scoped
         # invalidation keeps unrelated reads valid; command execution is
         # conservatively treated as a full reset below regardless of success.

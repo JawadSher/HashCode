@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..config import TOOL_OUTPUT_MAX_CHARS
 from ..permissions import is_secret_path
 from ..tools.path_utils import resolve_project_path
 from ..tools.text_io import read_text_file
@@ -56,7 +57,10 @@ CACHEABLE_TOOLS: frozenset[str] = frozenset(
 )
 
 _DEFAULT_MAX_ENTRIES = 256
-_DEFAULT_MAX_ENTRY_CHARS = 4000
+# Keep one bounded result envelope large enough for the runtime's per-result
+# cap so evidence references can resolve even when the model-facing message is
+# truncated more tightly (for example a custom session cap).
+_DEFAULT_MAX_ENTRY_CHARS = max(4000, int(TOOL_OUTPUT_MAX_CHARS))
 _MAX_DIRECTORY_ENTRIES = 2000
 _SKIP_DIRECTORY_NAMES = frozenset(
     {
@@ -87,12 +91,22 @@ class EvidenceFingerprint:
     size: int
     content_hash: str | None = None  # sha256 of file content (bounded)
 
+    @property
+    def version(self) -> str:
+        """Short deterministic version derived from the fingerprint."""
+        raw = (
+            f"{self.resolved_path}\0{self.mtime_ns}\0{self.size}\0"
+            f"{self.content_hash or ''}"
+        )
+        return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
+
 
 @dataclass
 class EvidenceEntry:
     """One cached read-only tool result."""
 
     key: str
+    ref: str
     tool: str
     arguments: dict[str, Any]
     result: dict[str, Any]
@@ -100,6 +114,8 @@ class EvidenceEntry:
     target_paths: tuple[str, ...]
     created_at: float
     generation: int
+    project_dir: str = ""
+    version: str = ""
     hit_count: int = 0
 
 
@@ -124,6 +140,7 @@ class EvidenceStore:
         self._order: deque[str] = deque()
         self._lock = threading.RLock()
         self.generation = 0
+        self._next_ref = 0
         self.hits = 0
         self.misses = 0
         self.invalidations = 0
@@ -294,6 +311,8 @@ class EvidenceStore:
             cached["cache_hit"] = True
             cached["cache_source"] = "evidence_store"
             cached["duration_ms"] = 0
+            cached["evidence_ref"] = entry.ref
+            cached["evidence_version"] = entry.version
             return cached
 
     def store(
@@ -302,32 +321,48 @@ class EvidenceStore:
         arguments: dict[str, Any],
         project_dir: str,
         result: dict[str, Any],
-    ) -> None:
-        """Cache a successful read-only result (if safe to cache)."""
+    ) -> str | None:
+        """Cache a successful read-only result and return its evidence ref."""
         if tool not in CACHEABLE_TOOLS:
-            return
+            return None
         if not isinstance(result, dict) or not result.get("success"):
-            return
+            return None
         result_body = result.get("result")
         if result_body is None:
-            return
+            return None
         # Bound the size of cached results so large outputs cannot bloat the store.
         try:
             serialized = json.dumps(result_body, default=str)
         except TypeError, ValueError:
-            return
+            return None
         if len(serialized) > self.max_entry_chars:
-            return
+            return None
         with self._lock:
             target_paths = self._target_paths(tool, arguments, project_dir)
             if not target_paths or self._has_secret_target(target_paths):
-                return
+                return None
             fingerprint = self._fingerprint(tool, arguments, project_dir)
             if fingerprint is None:
-                return
+                return None
             key = self._canonical_key(tool, arguments)
+            if key in self._entries:
+                try:
+                    self._order.remove(key)
+                except ValueError:
+                    pass
+                existing = self._entries.get(key)
+                ref = existing.ref if existing is not None else ""
+            else:
+                while len(self._entries) >= self.max_entries and self._order:
+                    oldest = self._order.popleft()
+                    self._entries.pop(oldest, None)
+                ref = ""
+            if not ref:
+                self._next_ref += 1
+                ref = f"ev-{self._next_ref}"
             entry = EvidenceEntry(
                 key=key,
+                ref=ref,
                 tool=tool,
                 arguments=copy.deepcopy(arguments),
                 result=copy.deepcopy(result),
@@ -335,18 +370,86 @@ class EvidenceStore:
                 target_paths=target_paths,
                 created_at=time.perf_counter(),
                 generation=self.generation,
+                project_dir=str(project_dir),
+                version=fingerprint.version,
             )
-            if key in self._entries:
-                try:
-                    self._order.remove(key)
-                except ValueError:
-                    pass
-            else:
-                while len(self._entries) >= self.max_entries and self._order:
-                    oldest = self._order.popleft()
-                    self._entries.pop(oldest, None)
             self._entries[key] = entry
             self._order.append(key)
+            return ref
+
+    def version_for(self, ref: str) -> str | None:
+        """Return the version string for an active evidence reference."""
+        with self._lock:
+            entry = self._entry_for_ref_locked(ref)
+            return entry.version if entry is not None else None
+
+    def resolve_reference(
+        self, ref: str, *, validate: bool = True
+    ) -> dict[str, Any] | None:
+        """Resolve an evidence reference to a deep copy of its stored result.
+
+        References are only returned when the target still exists and (by
+        default) its fingerprint matches the stored version. Secret targets are
+        rejected defensively even though they are never stored.
+        """
+        with self._lock:
+            entry = self._entry_for_ref_locked(ref)
+            if entry is None:
+                return None
+            if self._has_secret_target(entry.target_paths):
+                self._evict_locked(entry.key)
+                return None
+            if validate:
+                current = self._fingerprint(
+                    entry.tool, entry.arguments, entry.project_dir
+                )
+                if (
+                    current is None
+                    or entry.fingerprint is None
+                    or current != entry.fingerprint
+                ):
+                    self._evict_locked(entry.key)
+                    return None
+            resolved = copy.deepcopy(entry.result)
+            resolved["evidence_ref"] = entry.ref
+            resolved["evidence_version"] = entry.version
+            return resolved
+
+    def resolve(
+        self, ref: str, *, validate: bool = True
+    ) -> dict[str, Any] | None:
+        """Alias for :meth:`resolve_reference`."""
+        return self.resolve_reference(ref, validate=validate)
+
+    def active_references(self) -> list[dict[str, Any]]:
+        """List content-free metadata for active evidence entries."""
+        with self._lock:
+            references: list[dict[str, Any]] = []
+            for key in self._order:
+                entry = self._entries.get(key)
+                if entry is None:
+                    continue
+                explicit_path = entry.arguments.get("path")
+                path = (
+                    str(explicit_path)
+                    if isinstance(explicit_path, str) and explicit_path
+                    else (entry.target_paths[0] if entry.target_paths else "")
+                )
+                references.append(
+                    {
+                        "ref": entry.ref,
+                        "tool": entry.tool,
+                        "path": path,
+                        "version": entry.version,
+                    }
+                )
+            return references
+
+    def _entry_for_ref_locked(self, ref: str) -> EvidenceEntry | None:
+        for entry in self._entries.values():
+            if entry.ref == ref:
+                return entry
+        return None
 
     def invalidate_path(
         self, path: str | Path, project_dir: str | Path | None = None

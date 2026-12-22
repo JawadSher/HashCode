@@ -18,15 +18,21 @@ from typing import Any
 
 from ..config import AGENT_LOOP_MAX_STEPS, CONTEXT_TOKEN_BUDGET
 from ..context.compaction import (
+    ContextCompaction,
     assemble_bounded_prompt,
     compact_messages,
+    enforce_context_budget,
     estimate_message_tokens,
 )
 from ..events import current_session_id, emit_debug, emit_event, set_session_id
 from ..modes import filter_tools_for_mode, mode_system_prompt, normalize_mode
 from ..permissions import PermissionPolicy
 from ..tools import git_ops
-from ..tools.registry import ToolRegistry
+from ..tools.registry import (
+    ToolRegistry,
+    truncate_tool_result,
+    validate_tool_arguments,
+)
 from .session import AgentSession
 from .tool_executor import (
     ToolCall,
@@ -231,11 +237,24 @@ def _argument_preview(arguments: dict[str, Any]) -> dict[str, str]:
 
 
 def _serialize_tool_message(envelope: dict[str, Any], max_chars: int) -> str:
-    serialized = json.dumps(envelope, default=str)
-    if max_chars > 0 and len(serialized) > max_chars:
-        marker = "... [truncated]"
-        return serialized[: max(0, max_chars - len(marker))] + marker
-    return serialized
+    """Serialize one tool envelope within the cap without slicing JSON."""
+    if max_chars <= 0:
+        return json.dumps(envelope, default=str)
+    bounded = truncate_tool_result(envelope, max_chars)
+    serialized = json.dumps(bounded, default=str)
+    if len(serialized) <= max_chars:
+        return serialized
+    # Defensive retry for an already-truncated envelope: shrink again until the
+    # exact serialized JSON fits. The truncator retains structured status and
+    # marker fields even at tiny caps.
+    for limit in (max_chars // 2, max(2, max_chars // 4), 2):
+        if limit <= 0:
+            break
+        retry = truncate_tool_result(bounded, limit)
+        serialized = json.dumps(retry, default=str)
+        if len(serialized) <= max_chars:
+            return serialized
+    return serialized if len(serialized) <= max_chars else "{}"
 
 
 def run_agent_loop(
@@ -345,6 +364,48 @@ def run_agent_loop(
         },
     ]
 
+    def _protected_facts() -> dict[str, Any]:
+        facts = dict(context_facts or {})
+        if not facts.get("user_request") and not facts.get("user_requirements"):
+            facts["user_request"] = user_request
+        if not facts.get("security_policy") and not facts.get("security_decisions"):
+            facts["security_policy"] = (
+                f"permission_mode={policy.mode}; agent_mode={resolved_mode}; "
+                "runtime enforces permissions and approvals"
+            )
+
+        def _merge_fact_list(key: str, values: list[str]) -> None:
+            if not values:
+                return
+            raw_existing = facts.get(key)
+            merged: list[Any] = []
+            if isinstance(raw_existing, (list, tuple)):
+                merged.extend(raw_existing)
+            elif raw_existing:
+                merged.append(raw_existing)
+            for value in values:
+                if value not in merged:
+                    merged.append(value)
+            if merged:
+                facts[key] = merged
+
+        _merge_fact_list("inspected_files", list(session.inspected_files))
+        _merge_fact_list("modified_files", list(session.modified_files))
+        _merge_fact_list("deleted_paths", list(session.deleted_paths))
+        _merge_fact_list("denials", list(session.denials))
+        raw_existing = facts.get("evidence_references")
+        references: list[Any] = []
+        if isinstance(raw_existing, (list, tuple)):
+            references.extend(raw_existing)
+        elif raw_existing:
+            references.append(raw_existing)
+        for item in session.evidence_store.active_references():
+            if item not in references:
+                references.append(item)
+        if references:
+            facts["evidence_references"] = references
+        return facts
+
     last_content = ""
     executed_total = 0
     step = 0
@@ -364,13 +425,44 @@ def run_agent_loop(
             )
 
         session.step = step
+        facts = _protected_facts()
         compaction = compact_messages(
             session.messages,
             max_tokens=max_context_tokens,
-            protected_facts=context_facts,
+            protected_facts=facts,
         )
+        enforced = enforce_context_budget(
+            compaction.messages,
+            max_tokens=max_context_tokens,
+            protected_facts=facts,
+        )
+        if (
+            enforced.compacted
+            or enforced.budget_enforced
+            or enforced.truncated_tool_messages
+            or enforced.summary_truncated
+        ):
+            compaction = ContextCompaction(
+                messages=enforced.messages,
+                compacted=compaction.compacted or enforced.compacted,
+                removed_messages=(
+                    compaction.removed_messages + enforced.removed_messages
+                ),
+                estimated_tokens_before=compaction.estimated_tokens_before,
+                estimated_tokens_after=enforced.estimated_tokens_after,
+                summary=enforced.summary or compaction.summary,
+                truncated_tool_messages=(
+                    compaction.truncated_tool_messages
+                    + enforced.truncated_tool_messages
+                ),
+                summary_truncated=enforced.summary_truncated,
+                budget_enforced=enforced.budget_enforced or enforced.compacted,
+                within_budget=enforced.within_budget,
+            )
+        # Always adopt the sanitized/bounded messages, even when only private
+        # reasoning fields were stripped without a compaction event.
+        session.messages = compaction.messages
         if compaction.compacted:
-            session.messages = compaction.messages
             session.context_compactions += 1
             emit_event("context_compacted", step=step, **compaction.usage)
         session.context_tokens = estimate_message_tokens(session.messages)
@@ -380,6 +472,8 @@ def run_agent_loop(
             messages=len(session.messages),
             tools=len(tools),
             estimated_tokens=session.context_tokens,
+            max_context_tokens=max_context_tokens,
+            within_budget=session.context_tokens <= max(1, int(max_context_tokens)),
         )
         emit_debug(
             "tool_surface",

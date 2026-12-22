@@ -24,6 +24,7 @@ from .compaction import (
     assemble_bounded_prompt,
     compact_messages,
     context_usage,
+    enforce_context_budget,
     estimate_message_tokens,
     estimate_tokens,
     manage_tool_output,

@@ -1194,6 +1194,11 @@ def agent_loop(state: AgentState) -> AgentState:
         "user_request": state.user_request,
         "agent_mode": mode.name,
         "project_instructions": bool(state.project_instructions),
+        "security_policy": (
+            f"permission_mode={policy.mode}; agent_mode={mode.name}; "
+            f"approval_status={state.approval_status}; "
+            f"session_allowlist={sorted(state.session_allowlist)}"
+        ),
         "inspected_files": list(state.inspected_files),
         "modified_files": list(state.modified_files),
         "deleted_paths": list(state.deleted_paths),
@@ -1202,7 +1207,11 @@ def agent_loop(state: AgentState) -> AgentState:
             f"approval_status={state.approval_status}; "
             f"session_allowlist={sorted(state.session_allowlist)}"
         ),
+        "validation_errors": list(state.validation_errors),
+        "verification_steps": list(state.verification_steps),
         "test_results": state.test_results,
+        "lint_results": state.lint_results,
+        "root_cause": state.root_cause,
         "execution_status": state.execution_status,
     }
     prior_journal_len = (
