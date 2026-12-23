@@ -1,6 +1,24 @@
 # HashCode Agent Intelligence Implementation Plan
 
-**Phase:** 1 output only — implementation has **not** started. This plan turns the findings in `ARCHITECTURE_AUDIT.md` into independent, prioritised engineering tasks.
+**Phase:** 1 — **implemented.** All tasks in this plan are complete; see Implementation Status below. This plan turns the findings in `ARCHITECTURE_AUDIT.md` into independent, prioritised engineering tasks.
+
+## Implementation Status
+
+| Task | Commit | Status |
+| --- | --- | --- |
+| TASK-01 | `0bb72dc` | Complete |
+| TASK-02 | `91e51d0` | Complete |
+| TASK-03 | `191be46` | Complete |
+| TASK-04 | `04a5969` | Complete |
+| TASK-05 | `ceff1b2` | Complete |
+| TASK-06 | `fcac4fc` | Complete |
+| TASK-07 | `ca2d7cb` | Complete |
+| TASK-08 | `9aabf95` | Complete |
+| TASK-09 | `21341d1` | Complete |
+| TASK-10 | `f36799e` | Complete |
+| TASK-11 | `d0a0381` | Complete |
+
+Verification at completion: full test suite `499 passed, 2 skipped`; working tree clean.
 
 ## Ground Rules
 

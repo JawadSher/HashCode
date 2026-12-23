@@ -560,4 +560,4 @@ Cross-cutting constraints for every improvement: keep LangGraph, no new framewor
 | Test-contract churn | TASK-07, 08, 11 | Existing tests intentionally encode current routing (e.g., non-Build extra proposal call, approval metadata). Treat test updates as explicit acceptance work with regression coverage for unchanged safety contracts. |
 | Performance overhead of evidence bookkeeping | TASK-04, 06, 10 | Bound cache size, hash target files only when needed, avoid deep-copying large payloads in events/logs; keep event metadata content-free. |
 
-**Phase boundary:** This document is the Phase 1 audit only. No implementation tasks from the plan have been started, and the working tree source remains unchanged.
+**Phase boundary:** This document is the Phase 1 audit only. The follow-up implementation plan (`IMPLEMENTATION_PLAN.md`) has since been fully implemented and verified across TASK-01 through TASK-11; see the plan’s Implementation Status table for commit references. This audit text remains the historical pre-implementation snapshot.
