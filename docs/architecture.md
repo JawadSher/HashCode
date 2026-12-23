@@ -89,8 +89,8 @@ a stable `thread_id`. The graph nodes are:
 | `investigate_error` | Analyze a traceback and identify the root cause |
 | `research_problem` | Optional config-gated bounded web research (`CODING_AGENT_ERROR_RESEARCH=1`) |
 | `agent_loop` | Run the dynamic LLM tool-calling runtime |
-| `propose_solution` | Ask the LLM for a plan/proposal (or a correction after failed verification) |
-| `request_approval` | Generate structured edit operations and approve each stage |
+| `propose_solution` | Ask the LLM for a plan/proposal (or a non-Build correction/planning response after failed verification) |
+| `request_approval` | Generate structured edit operations and approve each runtime-derived stage |
 | `apply_changes` | Execute approved operations through the registry |
 | `validate_changes` | Verification lifecycle (see §9) |
 | `prepare_next_task` | Move to the next sub-task, keeping the session journal |
@@ -131,9 +131,9 @@ flowchart TD
     D -->|root cause, opt-in research| E[research_problem]
     D -->|no root cause| P[propose_solution]
     E -->|success or failure| G
-    G -->|changes applied| V[validate_changes]
-    G -->|completed answer, no changes| F
-    G -->|stopped / needs proposal| P
+    G -->|changes applied or safeguard stop with changes| V[validate_changes]
+    G -->|completed answer, blocked, failed, or stop without changes| F
+    G -->|loop skipped or pending| P[propose_solution]
     P -->|build mode| RA[request_approval]
     P -->|non-build mode| F
     RA -->|approved| AP[apply_changes]
@@ -142,7 +142,8 @@ flowchart TD
     V -->|passed, sub-tasks remain| NT[prepare_next_task]
     NT --> C
     V -->|passed| F
-    V -->|failed, retries remain| P
+    V -->|failed, Build retries remain| G
+    V -->|failed, non-Build retries remain| P
     V -->|retry limit| F
 ```
 
@@ -320,9 +321,11 @@ Two layers:
 1. **Run level** (`user_input`): one yes/no for the whole task, skipped in
    read-only agent modes.
 2. **Stage level** (`request_approval` or the runtime executor): each
-   side-effecting operation is shown with stage, tool, description, target,
-   arguments, risk, decision, reason, and a diff or deletion preview.
-   Outcomes are once (`yes`), session (`always`), or rejected (`no`).
+   side-effecting operation is shown with a runtime-derived stage, tool,
+   description, target, arguments, risk, decision, registry/permission-derived
+   reason, and a diff or deletion preview. Model-supplied stage/reason metadata
+   is ignored, and deletion stages/confirmation strength come from the runtime
+   preview. Outcomes are once (`yes`), session (`always`), or rejected (`no`).
 
 Deletion confirmations scale with blast radius: `yes` for a file, typed
 `DELETE` for a folder, and typed `DELETE <project-name>` for the project root.
@@ -400,7 +403,7 @@ agent modes decide *what the agent may do at all*.
 
 | Mode | Purpose | Surface |
 |---|---|---|
-| `build` (default) | Implement changes | Starter set; writes follow permission policy |
+| `build` (default) | Implement changes | Metadata-derived 23-tool safe read/search/static-check/precise-edit surface; writes and commands follow permission policy |
 | `plan` | Produce an implementation plan | Read/search/static checks only |
 | `explore` | Understand a project | Strictly read-only |
 | `review` | Review for bugs/security | Read-only plus `run_tests` and safe validation commands (including read-only Git) |
@@ -441,18 +444,22 @@ flowchart LR
     T --> L[lint / format where configured]
     L --> E[inspect errors]
     E -->|passed| F[final report or next task]
-    E -->|failed, retries remain| P[propose correction]
+    E -->|failed, Build retries remain| G[bounded agent loop]
+    G --> V
+    E -->|failed, non-Build retries remain| P[propose correction]
     P --> A[approval]
     A --> AP[apply]
     AP --> V
     E -->|retry limit reached| F
 ```
 
-Failures increment `retry_count` (bounded by `max_retries`) and feed the
-errors, verification steps, and diff into the next proposal prompt. Additional
-modifications go back through approval. Rollback is session-scoped: the
-`ChangeJournal` records exact before/after bytes and restores them in reverse
-order, reporting conflicts instead of overwriting later user edits.
+Failures increment `retry_count` once (bounded by `max_retries`) and feed
+bounded errors, verification diagnostics, diff, and retry context into the
+next Build correction loop; non-Build modes retain the classic proposal path.
+Additional modifications still go through permission checks and approval.
+Rollback is session-scoped: the `ChangeJournal` records exact before/after
+bytes and restores them in reverse order, reporting conflicts instead of
+overwriting later user edits.
 
 ---
 

@@ -115,7 +115,8 @@ PERMISSION_RULES_PATH: Path | None = (
     Path(_permission_rules_env).expanduser() if _permission_rules_env else None
 )
 
-# Enable the bounded agent tool-loop node (LLM-driven read-only tool use).
+# Enable the bounded agent tool-loop node (LLM-driven tool use; Build writes
+# and commands remain permission- and approval-gated).
 AGENT_LOOP_ENABLED: bool = os.getenv(
     "CODING_AGENT_AGENT_LOOP", "1"
 ).strip().lower() not in {

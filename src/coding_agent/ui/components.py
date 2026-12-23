@@ -240,6 +240,7 @@ def render_approval(request) -> None:
     )
     rows.append(Text(""))
     for label, value in (
+        ("Stage", request.stage),
         ("Target", target),
         ("Risk", request.risk),
         ("Reason approval needed", request.reason),

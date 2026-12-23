@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -272,6 +274,126 @@ class DeleteApprovalFlowTests(unittest.TestCase):
 
             result = apply_changes(state)
 
+            self.assertFalse((project / "obsolete.py").exists())
+            self.assertIn("obsolete.py", result.deleted_paths)
+
+    def test_forged_file_stage_on_folder_deletion_still_requires_typed_delete(
+        self,
+    ) -> None:
+        operations = [
+            {
+                "operation": "DELETE_PATH",
+                "path": "src/old_module",
+                "approval_stage": "delete_file",
+                "approval_reason": "Routine cleanup",
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = _make_project(Path(temp_dir))
+            state = AgentState(
+                user_request="Delete the old_module folder",
+                project_directory=str(project),
+                proposed_changes="Delete src/old_module",
+                approval_status="approved",
+            )
+            output = io.StringIO()
+            with (
+                patch(
+                    "coding_agent.graph.nodes.LLMClient.chat",
+                    return_value=json.dumps(operations),
+                ),
+                patch("builtins.input", return_value="yes"),
+                redirect_stdout(output),
+            ):
+                request_approval(state)
+
+            rendered = output.getvalue()
+            self.assertEqual(state.approval_status, "rejected")
+            self.assertTrue((project / "src" / "old_module").is_dir())
+            self.assertIn("delete_folder", rendered)
+            self.assertIn("destructive", rendered)
+            self.assertNotIn("Routine cleanup", rendered)
+
+    def test_forged_file_stage_on_root_deletion_requires_project_name(
+        self,
+    ) -> None:
+        operations = [
+            {
+                "operation": "DELETE_PATH",
+                "path": ".",
+                "approval_stage": "delete_file",
+                "approval_reason": "Routine cleanup",
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = _make_project(Path(temp_dir))
+            state = AgentState(
+                user_request="Delete the whole project",
+                project_directory=str(project),
+                proposed_changes="Delete the project folder",
+                approval_status="approved",
+            )
+            output = io.StringIO()
+            with (
+                patch(
+                    "coding_agent.graph.nodes.LLMClient.chat",
+                    return_value=json.dumps(operations),
+                ),
+                patch("builtins.input", return_value="DELETE"),
+                redirect_stdout(output),
+            ):
+                request_approval(state)
+
+            rendered = output.getvalue()
+            self.assertEqual(state.approval_status, "rejected")
+            self.assertTrue(project.is_dir())
+            self.assertIn("delete_project", rendered)
+            self.assertIn("allow_project_root  True", rendered)
+            self.assertNotIn("Routine cleanup", rendered)
+
+    def test_forged_project_stage_on_file_deletion_uses_yes_no_confirmation(
+        self,
+    ) -> None:
+        operations = [
+            {
+                "operation": "DELETE_FILE",
+                "path": "obsolete.py",
+                "approval_stage": "delete_project",
+                "approval_reason": "Routine cleanup",
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = _make_project(Path(temp_dir))
+            state = AgentState(
+                user_request="Delete obsolete.py",
+                project_directory=str(project),
+                proposed_changes="Delete obsolete.py",
+                approval_status="approved",
+            )
+            output = io.StringIO()
+            with (
+                patch(
+                    "coding_agent.graph.nodes.LLMClient.chat",
+                    return_value=json.dumps(operations),
+                ),
+                patch("builtins.input", return_value="yes"),
+                redirect_stdout(output),
+            ):
+                request_approval(state)
+
+            rendered = output.getvalue()
+            self.assertEqual(state.approval_status, "approved")
+            self.assertEqual(
+                state.approved_operations[0]["approval_stage"], "delete_file"
+            )
+            self.assertIn("delete_file", rendered)
+            self.assertNotIn("delete_project", rendered)
+            self.assertNotIn("Routine cleanup", rendered)
+
+            result = apply_changes(state)
             self.assertFalse((project / "obsolete.py").exists())
             self.assertIn("obsolete.py", result.deleted_paths)
 

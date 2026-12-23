@@ -39,6 +39,7 @@ from ..permissions import (
     DENY,
     ApprovalRequest,
     PermissionPolicy,
+    derive_deletion_stage,
     is_secret_path,
 )
 from ..runtime.agent_loop import AgentLoopStatus, run_agent_loop
@@ -200,8 +201,55 @@ def _chat_with_events(
     return response
 
 
-def _operation_arguments(operation: dict[str, Any]) -> dict[str, Any]:
-    """Return only the tool arguments from a planned operation."""
+_DELETE_OPERATIONS = {"DELETE_FILE", "DELETE_PATH"}
+_MODEL_NOTE_MAX_CHARS = 240
+
+
+def _operation_preview(
+    operation: dict[str, Any],
+    project_dir: str | Path | None,
+) -> dict[str, Any] | None:
+    """Return a deletion preview for a planned delete operation, if applicable."""
+    op = str(operation.get("operation", "")).strip().upper()
+    if op not in _DELETE_OPERATIONS:
+        return None
+    path_part = str(operation.get("path", "")).strip()
+    if not path_part or project_dir is None:
+        return None
+    return edit_ops.preview_delete(path_part, base=project_dir)
+
+
+def _approval_stage_for_operation(
+    operation: str,
+    preview: dict[str, Any] | None = None,
+) -> str:
+    """Derive an approval stage from runtime operation metadata and preview."""
+    op = operation.strip().upper()
+    fallback = default_approval_stage(op)
+    if op in _DELETE_OPERATIONS:
+        return derive_deletion_stage(preview, fallback)
+    return fallback
+
+
+def _bounded_model_note(value: Any) -> str:
+    """Bound optional model-supplied display metadata; never treat it as fact."""
+    text = " ".join(str(value or "").split())
+    if len(text) <= _MODEL_NOTE_MAX_CHARS:
+        return text
+    return text[: _MODEL_NOTE_MAX_CHARS - 3].rstrip() + "..."
+
+
+def _operation_arguments(
+    operation: dict[str, Any],
+    *,
+    project_dir: str | Path | None = None,
+    preview: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return only the tool arguments from a planned operation.
+
+    ``allow_project_root`` is derived from a runtime deletion preview, never
+    from model-supplied approval metadata.
+    """
     op = str(operation.get("operation", "")).strip().upper()
     arguments = {
         key: value
@@ -209,8 +257,12 @@ def _operation_arguments(operation: dict[str, Any]) -> dict[str, Any]:
         if key not in {"operation", "approval_stage", "approval_reason"}
     }
     if op == "DELETE_PATH":
-        arguments["allow_project_root"] = (
-            str(operation.get("approval_stage", "")).strip() == "delete_project"
+        if preview is None and project_dir is not None:
+            preview = _operation_preview(operation, project_dir)
+        arguments["allow_project_root"] = bool(
+            isinstance(preview, dict)
+            and preview.get("success")
+            and preview.get("is_project_root")
         )
     return arguments
 
@@ -1806,10 +1858,7 @@ def request_approval(state: AgentState) -> AgentState:
     for index, operation in enumerate(operations, start=1):
         op = str(operation.get("operation", "")).strip().upper()
         path = str(operation.get("path", "")).strip()
-        stage = str(
-            operation.get("approval_stage", "")
-        ).strip() or default_approval_stage(op)
-        reason = str(operation.get("approval_reason", "")).strip()
+        stage = default_approval_stage(op)
         spec = REGISTRY.by_operation(op)
         if spec is None:
             console.print(
@@ -1826,7 +1875,10 @@ def request_approval(state: AgentState) -> AgentState:
             state.skipped_operations.append(f"{op} {path}: unsupported operation")
             continue
 
-        arguments = _operation_arguments(operation)
+        preview = _operation_preview(operation, project_dir)
+        arguments = _operation_arguments(
+            operation, project_dir=project_dir, preview=preview
+        )
         validation_errors = validate_tool_arguments(spec, arguments)
         if validation_errors:
             console.print(
@@ -1857,6 +1909,16 @@ def request_approval(state: AgentState) -> AgentState:
             approval_stage=stage,
             description=spec.description,
         )
+        preview_error: str | None = None
+        if permission.decision != DENY and op in _DELETE_OPERATIONS:
+            preview = _operation_preview(operation, project_dir)
+            if not preview or not preview.get("success"):
+                preview_error = str(
+                    (preview or {}).get("error") or "Deletion preview unavailable."
+                )
+            else:
+                stage = derive_deletion_stage(preview, stage)
+                arguments = _operation_arguments(operation, preview=preview)
         emit_event(
             "permission_decision",
             operation=op,
@@ -1881,24 +1943,14 @@ def request_approval(state: AgentState) -> AgentState:
             )
             continue
 
-        preview: dict[str, Any] | None = None
-        if op in {"DELETE_FILE", "DELETE_PATH"}:
-            preview = edit_ops.preview_delete(path, base=project_dir)
-            if not preview.get("success"):
-                console.print(f"\n  {symbol('rail')} {index}  {stage}")
-                console.print(
-                    f"    Deletion preview unavailable: {preview.get('error')}"
-                )
-                console.print("    This deletion stage will not be approved.")
-                state.skipped_operations.append(
-                    f"{op} {path}: deletion preview unavailable "
-                    f"({preview.get('error')})"
-                )
-                continue
-            if preview.get("is_project_root"):
-                stage = "delete_project"
-                operation["approval_stage"] = stage
-                arguments = _operation_arguments(operation)
+        if preview_error:
+            console.print(f"\n  {symbol('rail')} {index}  {stage}")
+            console.print(f"    Deletion preview unavailable: {preview_error}")
+            console.print("    This deletion stage will not be approved.")
+            state.skipped_operations.append(
+                f"{op} {path}: deletion preview unavailable ({preview_error})"
+            )
+            continue
 
         if permission.decision == ASK:
             diff = _operation_diff(operation, project_dir)
@@ -1911,10 +1963,9 @@ def request_approval(state: AgentState) -> AgentState:
                     target=path,
                     arguments=arguments,
                     reason=(
-                        f"{reason} {permission.reason}"
-                        if reason
-                        else f"{permission.reason} Approval is required under "
-                        f"permission mode '{policy.mode}'."
+                        permission.reason
+                        or f"Tool '{spec.name}' ({spec.permission}) requires "
+                        f"explicit approval under permission mode '{policy.mode}'."
                     ),
                     preview=preview,
                     project_dir=project_dir,
@@ -1932,7 +1983,9 @@ def request_approval(state: AgentState) -> AgentState:
                 path=path,
             )
             if outcome.approved:
-                approved.append(operation)
+                approved_operation = dict(operation)
+                approved_operation["approval_stage"] = stage
+                approved.append(approved_operation)
                 receipts.append(
                     _approval_receipt(spec.name, arguments, ASK, outcome.scope)
                 )
@@ -1951,7 +2004,9 @@ def request_approval(state: AgentState) -> AgentState:
                 f"\n  {symbol('success')} {stage}  ·  allowed by permission policy "
                 f"({permission.rule})"
             )
-            approved.append(operation)
+            approved_operation = dict(operation)
+            approved_operation["approval_stage"] = stage
+            approved.append(approved_operation)
             receipts.append(_approval_receipt(spec.name, arguments, ALLOW, "policy"))
 
     state.approved_operations = approved
@@ -1969,7 +2024,11 @@ def request_approval(state: AgentState) -> AgentState:
 
 
 def default_approval_stage(operation: str) -> str:
-    """Map an edit operation to a safe approval-stage label."""
+    """Map an edit operation to its registry-derived approval-stage label."""
+    op = operation.strip().upper()
+    spec = REGISTRY.by_operation(op)
+    if spec is not None and spec.approval_stage:
+        return spec.approval_stage
     return {
         "CREATE_FILE": "create_file",
         "DELETE_FILE": "delete_file",
@@ -1977,7 +2036,7 @@ def default_approval_stage(operation: str) -> str:
         "INSERT_LINES": "insert_content",
         "REPLACE_LINES": "replace_content",
         "REPLACE_TEXT": "edit_file",
-    }.get(operation, "edit_file")
+    }.get(op, "edit_file")
 
 
 def _format_bytes(total: int) -> str:
@@ -2005,21 +2064,24 @@ def _approve_deletion(state: AgentState, operation: dict[str, Any], stage: str) 
         console.print(f"    Deletion preview unavailable: {preview.get('error')}")
         console.print("    This deletion stage will not be approved.")
         return False
-    if preview.get("is_project_root"):
-        stage = "delete_project"
-        operation["approval_stage"] = stage
+    op = str(operation.get("operation", "")).strip().upper()
+    stage = _approval_stage_for_operation(op, preview=preview)
+    operation["approval_stage"] = stage
     return _policy(state).confirm_stage(
         stage=stage,
-        operation=str(operation.get("operation", "")).strip().upper(),
+        operation=op,
         path=path_part,
-        reason=str(operation.get("approval_reason", "")).strip(),
+        reason=(
+            f"Deleting '{path_part}' is a destructive operation and requires "
+            "explicit approval."
+        ),
         preview=preview,
         project_dir=project_dir,
     )
 
 
 def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
-    """Ask the LLM for exact JSON edit operations and approval-stage metadata."""
+    """Ask the LLM for exact JSON edit operations; derive approval metadata at runtime."""
     mode = get_mode(state.agent_mode)
     if not mode.allows_writes:
         state.agent_mode = mode.name
@@ -2030,23 +2092,16 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
         "Generate a JSON array of exact file operations for the proposed solution below.\n"
         "Do not include Markdown fences or explanations.\n"
         "Use this schema:\n"
-        '[{"operation":"REPLACE_TEXT","path":"src/example.py","old_text":"exact text","new_text":"exact replacement",'
-        '"approval_stage":"edit_file","approval_reason":"Correct the named defect without replacing unrelated code"},'
-        '{"operation":"REPLACE_LINES","path":"src/example.py","start_line":20,"end_line":25,"new_content":"complete replacement lines",'
-        '"approval_stage":"replace_content","approval_reason":"Replace the faulty function block"},'
-        '{"operation":"INSERT_LINES","path":"src/example.py","line_number":10,"content":"code to insert",'
-        '"approval_stage":"insert_content","approval_reason":"Add the missing initialization"},'
-        '{"operation":"CREATE_FILE","path":"src/example.py","content":"complete file content",'
-        '"approval_stage":"create_file","approval_reason":"Create a new module required by the solution"},'
-        '{"operation":"DELETE_FILE","path":"src/example.py",'
-        '"approval_stage":"delete_file","approval_reason":"Remove an obsolete file"},'
-        '{"operation":"DELETE_PATH","path":"src/old_module",'
-        '"approval_stage":"delete_folder","approval_reason":"Remove an obsolete folder and its contents"},'
-        '{"operation":"DELETE_PATH","path":".",'
-        '"approval_stage":"delete_project","approval_reason":"Delete the entire approved project folder"}]\n'
-        "Choose the approval_stage according to the actual side effect. Use one of: create_file, "
-        "edit_file, replace_content, insert_content, delete_file, delete_folder, delete_project. "
-        "Include a short approval_reason for every operation.\n"
+        '[{"operation":"REPLACE_TEXT","path":"src/example.py","old_text":"exact text","new_text":"exact replacement"},'
+        '{"operation":"REPLACE_LINES","path":"src/example.py","start_line":20,"end_line":25,"new_content":"complete replacement lines"},'
+        '{"operation":"INSERT_LINES","path":"src/example.py","line_number":10,"content":"code to insert"},'
+        '{"operation":"CREATE_FILE","path":"src/example.py","content":"complete file content"},'
+        '{"operation":"DELETE_FILE","path":"src/example.py"},'
+        '{"operation":"DELETE_PATH","path":"src/old_module"},'
+        '{"operation":"DELETE_PATH","path":"."}]\n'
+        "The runtime derives approval stages and permission reasons from each operation, "
+        "its target preview, and the permission policy; any approval_stage or approval_reason "
+        "fields you include are ignored.\n"
         "Use DELETE_FILE only for a single file and DELETE_PATH for a folder or the whole project. "
         "Deletion is destructive: propose it only when the user explicitly asked to delete that "
         "file, folder, or project, and never as a side effect of an unrelated fix.\n"
@@ -2171,15 +2226,6 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
         "DELETE_FILE",
         "DELETE_PATH",
     }
-    supported_stages = {
-        "create_file",
-        "edit_file",
-        "replace_content",
-        "insert_content",
-        "delete_file",
-        "delete_folder",
-        "delete_project",
-    }
     normalized: list[dict[str, Any]] = []
     for operation in operations:
         if not isinstance(operation, dict):
@@ -2256,15 +2302,14 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
             state.operation_status = "already_applied"
             continue
 
-        stage = str(operation.get("approval_stage", "")).strip()
-        if stage not in supported_stages:
-            stage = default_approval_stage(op)
+        preview = _operation_preview(operation, project_dir)
+        stage = _approval_stage_for_operation(op, preview=preview)
         normalized_operation = dict(operation)
         normalized_operation["operation"] = op
         normalized_operation["approval_stage"] = stage
-        normalized_operation["approval_reason"] = str(
+        normalized_operation["approval_reason"] = _bounded_model_note(
             operation.get("approval_reason", "")
-        ).strip()
+        )
         normalized.append(normalized_operation)
     if normalized:
         state.operation_status = "generated"
@@ -2319,7 +2364,10 @@ def apply_changes(state: AgentState) -> AgentState:
             if spec is None:
                 result = {"success": False, "error": f"Unsupported operation: {op}"}
             else:
-                arguments = _operation_arguments(operation)
+                preview = _operation_preview(operation, project_dir)
+                arguments = _operation_arguments(
+                    operation, project_dir=project_dir, preview=preview
+                )
                 validation_errors = validate_tool_arguments(spec, arguments)
                 if validation_errors:
                     result = {
@@ -2339,7 +2387,9 @@ def apply_changes(state: AgentState) -> AgentState:
                         arguments,
                         project_dir=project_dir,
                         operation=op,
-                        approval_stage=str(operation.get("approval_stage", "")).strip(),
+                        approval_stage=_approval_stage_for_operation(
+                            op, preview=preview
+                        ),
                         description=spec.description,
                     )
                     emit_event(

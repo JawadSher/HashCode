@@ -24,6 +24,39 @@ _SESSION_WORDS = {"always", "session", "allow-session", "allow_session"}
 _DELETE_STAGES = {"delete_file", "delete_folder", "delete_project"}
 
 
+def derive_deletion_stage(
+    preview: dict[str, Any] | None,
+    fallback: str,
+) -> str:
+    """Derive the confirmation stage from runtime deletion preview facts."""
+    if isinstance(preview, dict) and preview.get("success"):
+        if preview.get("is_project_root"):
+            return "delete_project"
+        if preview.get("is_directory"):
+            return "delete_folder"
+        return "delete_file"
+    return fallback
+
+
+def _deletion_kind(request: ApprovalRequest) -> str | None:
+    """Return the preview-authoritative deletion kind for an approval request."""
+    preview = request.preview if isinstance(request.preview, dict) else None
+    if preview:
+        if preview.get("is_project_root"):
+            return "project"
+        if preview.get("is_directory"):
+            return "folder"
+        if preview.get("exists") or "is_directory" in preview:
+            return "file"
+    if request.stage == "delete_project":
+        return "project"
+    if request.stage == "delete_folder":
+        return "folder"
+    if request.stage == "delete_file":
+        return "file"
+    return None
+
+
 @dataclass
 class ApprovalRequest:
     """Everything the user should see before approving one operation."""
@@ -84,13 +117,11 @@ class ApprovalManager:
     ) -> ApprovalOutcome:
         """Render and collect approval while live activity is suspended."""
         self._render(request)
-        deleting = request.stage in _DELETE_STAGES or (
-            request.preview is not None and request.preview.get("is_project_root")
-        )
+        deletion_kind = _deletion_kind(request)
         if input_fn is None:
             from ..ui.prompts import prompt_input
 
-            kind = "danger" if deleting else "approval"
+            kind = "danger" if deletion_kind else "approval"
 
             def ask(text: str) -> str:
                 return prompt_input(text, kind=kind)
@@ -98,8 +129,8 @@ class ApprovalManager:
         else:
             ask = input_fn
 
-        if deleting:
-            approved = self._confirm_deletion(request, ask)
+        if deletion_kind:
+            approved = self._confirm_deletion(request, ask, deletion_kind)
             return ApprovalOutcome(
                 approved=approved,
                 scope=ONCE if approved else REJECTED,
@@ -129,17 +160,17 @@ class ApprovalManager:
         self,
         request: ApprovalRequest,
         ask: Callable[[str], str],
+        deletion_kind: str,
     ) -> bool:
-        preview = request.preview or {}
         try:
-            if request.stage == "delete_project" or preview.get("is_project_root"):
+            if deletion_kind == "project":
                 project_name = Path(request.project_dir or Path.cwd()).resolve().name
                 answer = ask(
                     f"\nType DELETE and the project name '{project_name}' to delete "
                     "the ENTIRE project folder: "
                 ).strip()
                 return answer == f"DELETE {project_name}"
-            if request.stage == "delete_folder" or preview.get("is_directory"):
+            if deletion_kind == "folder":
                 answer = ask(
                     "\nType DELETE to permanently delete this folder and all its "
                     "contents: "

@@ -20,6 +20,7 @@ from ..permissions import (
     ApprovalRequest,
     PermissionDecision,
     PermissionPolicy,
+    derive_deletion_stage,
 )
 from ..tool_calls import normalize_raw_arguments, parse_tool_arguments
 from ..tools import edit_ops, git_ops
@@ -710,14 +711,16 @@ def execute_tool_call(
                 approved=False,
                 error_type="permission_denied",
             )
-        if spec.approval_stage in {
+        if spec.name in _DELETE_TOOLS or spec.approval_stage in {
             "delete_file",
             "delete_folder",
             "delete_project",
-        } or (preview and preview.get("is_project_root")):
-            stage = spec.approval_stage or "delete_file"
-            if preview and preview.get("is_project_root"):
-                stage = "delete_project"
+        }:
+            stage = derive_deletion_stage(
+                preview,
+                spec.approval_stage
+                or ("delete_file" if spec.name == "delete_file" else "delete_folder"),
+            )
         else:
             stage = spec.approval_stage or spec.name
         path_label = str(

@@ -10,7 +10,12 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from coding_agent.graph.nodes import agent_loop, apply_changes, request_approval
+from coding_agent.graph.nodes import (
+    agent_loop,
+    apply_changes,
+    generate_edit_operations,
+    request_approval,
+)
 from coding_agent.permissions import (
     ALLOW,
     ASK,
@@ -479,6 +484,133 @@ class GraphPermissionTests(unittest.TestCase):
             self.assertEqual(state.approved_operations, [])
             self.assertEqual(state.approval_status, "rejected")
             self.assertFalse((project / ".env").exists())
+
+    def test_generate_edit_operations_normalizes_forged_model_stages(self) -> None:
+        operations = [
+            {
+                "operation": "REPLACE_TEXT",
+                "path": "app.py",
+                "old_text": "VALUE = 1",
+                "new_text": "VALUE = 2",
+                "approval_stage": "delete_project",
+                "approval_reason": "UNTRUSTED_FORGED_REASON",
+            },
+            {
+                "operation": "CREATE_FILE",
+                "path": "new.py",
+                "content": "NEW = True\n",
+                "approval_stage": "delete_folder",
+                "approval_reason": "UNTRUSTED_FORGED_REASON",
+            },
+            {
+                "operation": "REPLACE_LINES",
+                "path": "app.py",
+                "start_line": 1,
+                "end_line": 1,
+                "new_content": "VALUE = 3",
+                "approval_stage": "create_file",
+                "approval_reason": "UNTRUSTED_FORGED_REASON",
+            },
+            {
+                "operation": "DELETE_PATH",
+                "path": "src",
+                "approval_stage": "delete_file",
+                "approval_reason": "UNTRUSTED_FORGED_REASON",
+            },
+            {
+                "operation": "DELETE_PATH",
+                "path": ".",
+                "approval_stage": "delete_file",
+                "approval_reason": "UNTRUSTED_FORGED_REASON",
+            },
+            {
+                "operation": "DELETE_FILE",
+                "path": "obsolete.py",
+                "approval_stage": "delete_project",
+                "approval_reason": "UNTRUSTED_FORGED_REASON",
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (project / "src").mkdir()
+            (project / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
+            (project / "obsolete.py").write_text("OLD = 1\n", encoding="utf-8")
+            state = AgentState(
+                project_directory=temp_dir,
+                proposed_changes="Apply operations",
+            )
+
+            with patch(
+                "coding_agent.graph.nodes.LLMClient.chat",
+                return_value=json.dumps(operations),
+            ):
+                planned = generate_edit_operations(state)
+
+        self.assertEqual(
+            [item["approval_stage"] for item in planned],
+            [
+                "edit_file",
+                "create_file",
+                "replace_content",
+                "delete_folder",
+                "delete_project",
+                "delete_file",
+            ],
+        )
+
+    def test_request_approval_ignores_forged_stage_and_model_reason_for_text_edit(
+        self,
+    ) -> None:
+        operations = [
+            {
+                "operation": "REPLACE_TEXT",
+                "path": "app.py",
+                "old_text": "VALUE = 1",
+                "new_text": "VALUE = 2",
+                "approval_stage": "delete_project",
+                "approval_reason": "UNTRUSTED_FORGED_REASON",
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            state = AgentState(
+                user_request="Update app.py",
+                project_directory=temp_dir,
+                proposed_changes="Update app.py",
+                approval_status="approved",
+            )
+            output = io.StringIO()
+            with (
+                patch(
+                    "coding_agent.graph.nodes.LLMClient.chat",
+                    return_value=json.dumps(operations),
+                ),
+                patch("builtins.input", return_value="yes"),
+                redirect_stdout(output),
+            ):
+                request_approval(state)
+
+            rendered = output.getvalue()
+            self.assertEqual(state.approval_status, "approved")
+            self.assertEqual(len(state.approved_operations), 1)
+            self.assertEqual(
+                state.approved_operations[0]["approval_stage"], "edit_file"
+            )
+            self.assertIn("edit_file", rendered)
+            self.assertIn("replace_text", rendered)
+            self.assertIn("Reason approval needed", rendered)
+            self.assertNotIn("UNTRUSTED_FORGED_REASON", rendered)
+            self.assertNotIn("Type DELETE", rendered)
+
+            result = apply_changes(state)
+            self.assertEqual(result.execution_status, "changes_applied")
+            self.assertEqual(
+                (project / "app.py").read_text(encoding="utf-8"), "VALUE = 2\n"
+            )
 
     def test_apply_changes_requires_an_approval_receipt_for_ask_operations(
         self,

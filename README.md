@@ -28,7 +28,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 4. Traces reported errors and searches for root causes.
 5. Reads the complete target file, including other defects in the same file.
 6. Optionally performs bounded Tavily web research only when explicitly enabled (`CODING_AGENT_ERROR_RESEARCH=1`); results are labeled untrusted with source URLs, passed into the dynamic loop, and research failures never block execution.
-7. Runs the dynamic tool-calling runtime: the LLM proposes tool calls, the runtime validates arguments, applies permissions/approvals, executes authorized tools, and feeds results back until the model finishes or a safeguard stops the loop. A completed answer with no file changes is reported directly; a stopped or proposal-based flow falls back to the classic proposal path.
+7. Runs the dynamic tool-calling runtime: the LLM proposes tool calls, the runtime validates arguments, applies permissions/approvals, executes authorized tools, and feeds results back until the model finishes or a safeguard stops the loop. A completed answer with no file changes is reported directly; a safeguard stop (step limit, doom loop, cancellation, or failure) is reported directly, or validated first when changes were already applied, without falling back to the classic proposal path. The classic proposal path runs only when the loop is skipped/pending or a non-Build loop completes without a substantive final answer.
 8. Streams a proposed solution to the terminal.
 9. Requests one run-level modification approval (Build mode project requests only).
 10. Applies structured, targeted edits with syntax validation and backups.
@@ -47,7 +47,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Guided first-time API setup (`hashcode setup`) that validates and stores keys in a private per-user configuration file without printing them
 - Built-in `hashcode update` (including version pinning) and `hashcode uninstall` commands that preserve user configuration unless explicitly asked to remove it
 - Intent-aware routing: casual conversation (`hi`, `how are you?`, `thanks`, capability questions, general questions with no project reference) is answered directly without project discovery, approval prompts, or tool calls
-- Direct answer completion: when the dynamic loop answers without changing files in Build mode, the answer is reported without extra proposal/approval LLM calls
+- Direct answer completion: when the dynamic loop answers without changing files, the answer is reported without extra proposal/approval LLM calls
 - Streaming Groq responses in the terminal
 - Structured append-only JSONL event log (`events.jsonl`) with session/run attribution for tool calls, permission decisions, approvals, and task boundaries; no prompt/response transcript file is written
 - One-time human approval per run
@@ -57,7 +57,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Dynamic LLM tool-loop with schema validation, permission gating, and metadata-derived per-mode tool surfaces (Build offers 23 safe read/edit/validation tools; destructive, deletion, and web tools stay unoffered by default)
 - Bounded, versioned read-through evidence cache for allowlisted read-only tool results, with fingerprint validation, path/workspace invalidation, evidence references/versions, and content-free cache events
 - Evidence-preserving, hard-bounded context compaction with structured JSON tool-result truncation, continuation hints, protected-fact/evidence-reference summaries, and content-free compaction metadata
-- Result- and version-aware runtime safeguards: step/call limits, early collapse of repeated failing/denied calls with guidance, bounded alternating-cycle and doom-loop detection, output truncation, and parallel read-only calls
+- Result- and version-aware runtime safeguards: step/call limits, early collapse of repeated failing/denied calls with guidance, bounded alternating-cycle and doom-loop detection, output truncation, and segmented ordered parallel read-only calls with sequential barriers for writes, commands, approvals, denials, and invalid calls
 - Project discovery (languages, frameworks, package managers, important directories, test/build commands, Git status)
 - Relevant-code retrieval (symbol search, small code sections, imports/local dependencies) instead of dumping the project
 - Project instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`) and `@file` mentions in context
@@ -65,7 +65,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Automatic investigation of the complete target file
 - Strict approved-project path boundaries, including traversal and symlink/junction escape prevention
 - Targeted text, line, insertion, and file creation operations
-- LLM-decided approval stages for create, edit, insert, replace, and delete operations, with diff previews
+- Runtime-derived approval stages for create, edit, insert, replace, and delete operations, with diff/preview and registry/permission-derived reasons (model-supplied stage/reason metadata is ignored)
 - Pre-write and post-write syntax validation with byte-exact restore on failure
 - Encoding/BOM and line-ending preservation for edits
 - Automatic numbered backup creation before edits
@@ -116,15 +116,16 @@ flowchart TD
     E -->|No (default)| G[Agent Tool-Loop]
     F --> G
     C -->|request| G
-    G -->|Changes applied| L[Validate Changes]
-    G -->|Completed answer, no changes| R
-    G -->|Stopped or proposal needed| H[Propose Solution]
+    G -->|Changes applied or safeguard stop with changes| L[Validate Changes]
+    G -->|Completed answer, blocked, failed, or stop without changes| R
+    G -->|Loop skipped or pending| H[Propose Solution]
     H --> RA[Run-Level Approval]
     RA -->|Approved| J[Apply Targeted Changes]
     RA -->|Rejected| R
     J --> L[Validate Changes]
     L -->|Passed| R
-    L -->|Failed and retries remain| H
+    L -->|Failed, Build retries remain| G
+    L -->|Failed, non-Build retries remain| H
     L -->|Retry limit reached| R
 ```
 
@@ -524,7 +525,7 @@ Rules:
 - Project cues always win. A greeting attached to real work (`hi, fix app.py`) or a request that asks to check/analyze code (`hi, check my project`) follows the project workflow.
 - Questions that refer to the current context (`what does this do?`, `why does it fail?`) or ask about the user's code stay on the project route.
 - When in doubt the router chooses project work, so a real task is never downgraded to small talk.
-- In Build mode, a project tool loop that completes with a final answer and no file changes is reported directly instead of triggering extra proposal and operation-generation LLM calls.
+- A project tool loop that completes with a final answer and no file changes is reported directly instead of triggering extra proposal and operation-generation LLM calls. Safeguard stops never fall back to the proposal flow.
 - Conversational replies emit `request_intent`, `direct_response`, and `final_report` metadata events (no prompt or reply transcript file) and return to the prompt for the next request.
 
 The classifier lives in [intent.py](src/coding_agent/intent.py); routing is applied in `graph/nodes.py` (`user_input`, `direct_response`, `final_report`) and `graph/edges.py` (`route_after_user_input`, `route_after_agent_loop`).
@@ -575,15 +576,17 @@ At the start of a coding project request in Build mode, the agent asks for one r
 Approve targeted code modifications for this run? (yes/no):
 ```
 
-After the run is approved, the agent generates a structured operation plan and asks for approval for every LLM-defined side-effect stage:
+After the run is approved, the agent generates a structured operation plan and asks for approval for every runtime-derived side-effect stage. The stage comes from the operation's registry metadata and, for deletions, the runtime deletion preview (project root, folder, or file); model-supplied `approval_stage` and `approval_reason` values are ignored and never presented as trusted justification. The prompt shows runtime registry/permission facts, the target, arguments, and any diff or deletion preview:
 
 ```text
-[1] Stage: create_file
-    Action: CREATE_FILE
-    Path: src/new_module.py
-    LLM reason: Create the module required by the solution
+create_file · create_file
+Stage  create_file
+Target  src/new_module.py
+Risk  write
+Reason approval needed  Tool 'create_file' (write) requires explicit approval under permission mode 'ask'.
+Description  Create a new file with complete content (idempotent if content matches).
 
-Approve this create file stage? (yes/no):
+Allow this action?  yes / always / no
 ```
 
 Supported approval stages include:
@@ -641,7 +644,7 @@ Non-build modes filter the tool definitions offered to the model, deny disallowe
 
 All 29 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a unique name, description, JSON input schema, execution handler, permission category (`read` / `write` / `execute` / `destructive`), risk classification, functional category, and approval stage. The registry powers native LLM tool-calling, argument validation, permission classification, execution, and result normalization — adding a tool is a one-line registration.
 
-Tools are grouped into functional categories (`project`, `files`, `search`, `editing`, `validation`, `execution`, `git`, `web`, `deletion`). The LLM sees a category-prefixed tool description plus a category-grouped catalog, so it can choose the right category before selecting a tool. `openai_tools(names=..., categories=...)` keeps the exposed surface small and extensible.
+Tools are grouped into functional categories (`project`, `files`, `search`, `editing`, `validation`, `execution`, `git`, `web`, `deletion`). Native tool definitions are authoritative and carry category-prefixed descriptions so the model can choose the right category without a duplicated full text catalog in the loop prompt. `openai_tools(names=..., categories=...)` keeps the exposed surface small and extensible.
 
 Every call made through `REGISTRY.execute()` returns one normalized envelope:
 
@@ -660,7 +663,7 @@ The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtim
 - `session.py` — per-run conversation, counters, repeated-call detection, evidence cache, and change tracking.
 - `evidence.py` — bounded, versioned, thread-safe read-through cache for an explicit allowlist of safe read-only inspection tools (the latest cached entry is validated against path + mtime/size/content fingerprint before reuse; `run_command`/`run_tests` reset it and mutations invalidate affected paths).
 
-The model is offered a metadata-derived per-mode tool surface in Build mode: 23 safe read, search, inspection, static-check, and precise edit tools (`list_directory`, `find_files`, `get_project_structure`, `get_file_metadata`, `read_file`, `read_file_lines`, `search_in_file`, `search_project`, `find_function_or_class`, `detect_language`, `validate_syntax`, `check_python_syntax`, `check_source_syntax`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `run_command`, `run_tests`, `replace_text`, `replace_lines`, `insert_lines`, `create_file`). Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode. Destruction/deletion tools, `git_restore`, and `tavily_search` are registered but unoffered by default (policy-gated/opt-in). The runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation. If it completes with a final answer and no file changes in Build mode, the graph shows that answer directly instead of spending extra LLM calls on the proposal/approval stages. If the loop stops at a safeguard (step limit, doom loop, malformed output) or the mode is non-build, the classic proposal/approval flow remains the fallback. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
+The model is offered a metadata-derived per-mode tool surface in Build mode: 23 safe read, search, inspection, static-check, and precise edit tools (`list_directory`, `find_files`, `get_project_structure`, `get_file_metadata`, `read_file`, `read_file_lines`, `search_in_file`, `search_project`, `find_function_or_class`, `detect_language`, `validate_syntax`, `check_python_syntax`, `check_source_syntax`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `run_command`, `run_tests`, `replace_text`, `replace_lines`, `insert_lines`, `create_file`). Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode. Destruction/deletion tools, `git_restore`, and `tavily_search` are registered but unoffered by default (policy-gated/opt-in). The runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation. If it completes with a final answer and no file changes in any mode, the graph shows that answer directly instead of spending extra LLM calls on the proposal/approval stages. Safeguard stops (step limit, doom loop, cancellation, failure, or malformed output) never fall back to the proposal/edit-generation flow: applied changes are validated, and no-change stops report partial status directly. The classic proposal path runs only when the loop is skipped/pending or a non-Build loop completes without a substantive final answer. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and segmented ordered execution that runs contiguous safe read-only calls in parallel (bounded to four workers) while writes, commands, approvals, denials, and invalid calls act as sequential barriers. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
 
 The runtime's read-through evidence cache (`runtime/evidence.py`) reuses successful results from an explicit allowlist of deterministic read-only tools keyed by canonical tool arguments plus an on-disk fingerprint (resolved path, mtime/size, content or bounded directory-tree digest). Permission evaluation and approval happen before any cache lookup, so denied calls, secret paths, and rejected `ask` prompts never receive cached data; secret paths are also never stored. Cached envelopes retain the normal structured shape with non-sensitive `cache_hit` / `cache_source` metadata and an `evidence_ref` / `evidence_version` that can be resolved while the target fingerprint still matches. Mutating tools invalidate affected paths (and directory/search entries that contain them), while `run_command`/`run_tests` increment the workspace generation and clear the cache; oversized or failed results are not cached, and entry count/size are bounded with LRU eviction. Cache emissions (`evidence_cache` hit/miss/invalidate) are content-free. Classic proposal and edit-generation prompts refresh the target from disk and label stale fallbacks explicitly instead of presenting pre-edit snippets as current.
 
@@ -687,7 +690,7 @@ Successful tool execution is not treated as proof that a task is complete. The `
 
 Results are stored as structured evidence on the graph state: `verification_steps`, `verification_diff`, `tests_executed`, `tests_status`, `lint_status`, and `lint_results`. A test status is `passed` only when a runner actually executed and returned success; when no tests exist the status is `not_run` and the agent says so instead of claiming test success. The same rule applies to lint: a configured but unavailable tool is recorded as skipped, never passed.
 
-On failure the graph routes back to `propose_solution` with the errors, verification steps, and diff in the correction prompt, then any additional modifications go through the normal approval flow again. `retry_count` is incremented on each failed verification and bounded by `max_retries`, after which the agent stops and reports instead of looping forever.
+Verification builds a profile-aware plan from recognized project commands, prefers targeted checks where safe, caps discovery/output diagnostics, and treats unrecognized or unsafe configured commands as not executed. On failure in Build mode with retries remaining, the graph routes back into the bounded dynamic agent loop with the validation errors, bounded verification diagnostics, diff, retry context, and fresh file evidence; any additional modifications remain permission- and approval-gated. Non-Build modes and exhausted retries retain the classic proposal/final-report routing. `retry_count` is incremented once per failed verification and bounded by `max_retries`, after which the agent stops and reports instead of looping forever.
 
 The final report lists what changed, files created/modified/deleted, verification results, tests executed and their status, lint status, important implementation decisions, remaining issues, and rejected/skipped operations.
 

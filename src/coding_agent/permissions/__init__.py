@@ -17,6 +17,7 @@ from .approval import (
     ApprovalRequest,
     _format_bytes,
     _preview_value,
+    derive_deletion_stage,
 )
 from .engine import (
     PermissionDecision,
@@ -60,6 +61,7 @@ __all__ = [
     "PermissionRequest",
     "PermissionRules",
     "PermissionRuleStore",
+    "derive_deletion_stage",
     "is_dangerous_command",
     "is_dependency_install_command",
     "is_potentially_destructive_command",
