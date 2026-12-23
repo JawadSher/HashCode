@@ -175,7 +175,7 @@ class AgentState(BaseModel):
         default_factory=list,
         description=(
             "Bounded structured failure diagnostics (check, command/profile, "
-            "exit code, untrusted excerpt)"
+            "runner, exit code, stream excerpts, failing-test hints, untrusted)"
         ),
     )
     tests_executed: bool = Field(
@@ -184,6 +184,10 @@ class AgentState(BaseModel):
     tests_status: str = Field(
         default="not_run",
         description="not_run | unavailable | passed | failed",
+    )
+    tests_scope: str = Field(
+        default="not_run",
+        description="targeted | full | none | unavailable | not_run",
     )
     lint_status: str = Field(
         default="not_configured",

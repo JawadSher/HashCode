@@ -1102,12 +1102,23 @@ def _correction_facts_block(state: AgentState) -> str:
             check = _plain_bounded_text(diagnostic.get("check"), 80) or "verification"
             command = _plain_bounded_text(diagnostic.get("command"), 240) or "n/a"
             profile = _plain_bounded_text(diagnostic.get("profile"), 120) or "n/a"
+            runner = _plain_bounded_text(diagnostic.get("runner"), 80) or "n/a"
             exit_code = diagnostic.get("exit_code")
             code_text = "n/a" if exit_code is None else str(exit_code)
             lines.append(
                 f"- check={check}; command={command}; profile={profile}; "
-                f"exit_code={code_text}"
+                f"runner={runner}; exit_code={code_text}"
             )
+            failing_tests = [
+                _plain_bounded_text(hint, 240)
+                for hint in (diagnostic.get("failing_tests") or [])
+                if str(hint).strip()
+            ]
+            if failing_tests:
+                lines.append(
+                    "  failing tests (untrusted): "
+                    + "; ".join(failing_tests[:5])
+                )
             excerpt = bounded_diagnostic_excerpt(diagnostic.get("excerpt"))
             if excerpt:
                 lines.append("  excerpt (untrusted):\n```text\n" + excerpt + "\n```")
@@ -2472,6 +2483,7 @@ def _record_verification(state: AgentState, report: Any) -> None:
     state.verification_diff = report.diff
     state.tests_executed = report.tests_executed
     state.tests_status = report.tests_status
+    state.tests_scope = str(getattr(report, "tests_scope", "not_run"))
     state.lint_status = report.lint_status
     state.lint_results = report.lint_results
     if report.test_results is not None:
@@ -2497,6 +2509,7 @@ def validate_changes(state: AgentState) -> AgentState:
     state.verification_diff = ""
     state.tests_executed = False
     state.tests_status = "not_run"
+    state.tests_scope = "not_run"
     state.lint_status = "not_configured"
     state.lint_results = ""
 
@@ -2529,6 +2542,7 @@ def validate_changes(state: AgentState) -> AgentState:
         modified_files=state.modified_files,
         deleted_paths=state.deleted_paths,
         changes=journal.changes if journal is not None else [],
+        test_commands=state.test_commands,
     )
     _record_verification(state, report)
     if state.test_results is None:
@@ -2594,6 +2608,7 @@ def validate_changes(state: AgentState) -> AgentState:
         status=state.validation_status,
         tests_status=state.tests_status,
         tests_executed=state.tests_executed,
+        tests_scope=state.tests_scope,
         lint_status=state.lint_status,
         diff_files=report.diff_files,
         errors=state.validation_errors,
@@ -2849,6 +2864,7 @@ def final_report(state: AgentState) -> AgentState:
         validation_status=state.validation_status,
         tests_status=state.tests_status,
         tests_executed=state.tests_executed,
+        tests_scope=state.tests_scope,
         lint_status=state.lint_status,
         remaining_issues=remaining,
         context_tokens=state.context_tokens,

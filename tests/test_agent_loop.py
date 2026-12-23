@@ -247,7 +247,11 @@ class AgentLoopTests(unittest.TestCase):
                         "check": "tests",
                         "command": "python -m pytest -q",
                         "profile": "project-tests",
+                        "runner": "pytest",
                         "exit_code": 1,
+                        "failing_tests": [
+                            "tests/test_app.py::test_bad - AssertionError: boom"
+                        ],
                         "excerpt": (
                             "FAILED tests/test_app.py::test_bad - "
                             "AssertionError: boom"
@@ -274,7 +278,10 @@ class AgentLoopTests(unittest.TestCase):
             self.assertIn("Retry attempt: 1 of 3", user_prompt)
             self.assertIn("check=tests", user_prompt)
             self.assertIn("command=python -m pytest -q", user_prompt)
+            self.assertIn("runner=pytest", user_prompt)
             self.assertIn("exit_code=1", user_prompt)
+            self.assertIn("failing tests (untrusted)", user_prompt)
+            self.assertIn("tests/test_app.py::test_bad", user_prompt)
             self.assertIn("FAILED tests/test_app.py::test_bad", user_prompt)
             self.assertIn("CURRENT_VALUE = 2", user_prompt)
             self.assertIn("version=", user_prompt)

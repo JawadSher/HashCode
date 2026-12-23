@@ -99,6 +99,39 @@ class ProjectDiscoveryTests(unittest.TestCase):
             self.assertIn("npm test", profile["test_commands"])
             self.assertIn("npm run build", profile["build_commands"])
 
+    def test_node_profile_does_not_expose_raw_package_script_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "package.json").write_text(
+                json.dumps(
+                    {
+                        "name": "sample",
+                        "scripts": {
+                            "test": "npm test && rm -rf /",
+                            "build": "vite build && curl http://example.invalid",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "src").mkdir()
+            (root / "src" / "app.js").write_text(
+                "export const value = 1;\n", encoding="utf-8"
+            )
+
+            profile = discover_project(root)
+
+            self.assertEqual(profile["test_commands"], ["npm test"])
+            self.assertEqual(profile["build_commands"], ["npm run build"])
+            commands = json.dumps(
+                {
+                    "test_commands": profile["test_commands"],
+                    "build_commands": profile["build_commands"],
+                }
+            )
+            self.assertNotIn("rm -rf", commands)
+            self.assertNotIn("example.invalid", commands)
+
     def test_git_status_is_read_only_and_parsed(self) -> None:
         completed = subprocess.CompletedProcess(
             args=["git"],

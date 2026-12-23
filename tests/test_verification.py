@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from coding_agent import verification as verification_module
 from coding_agent.graph.edges import route_after_validate
 from coding_agent.graph.nodes import (
     apply_changes,
@@ -166,6 +168,9 @@ class ValidateChangesTests(unittest.TestCase):
             self.assertIn("FAILED tests/test_app.py::test_bad", excerpt)
             self.assertNotIn("supersecretvalue123", excerpt)
             self.assertNotIn("supersecretvalue123", json.dumps(result.verification_diagnostics))
+            self.assertLessEqual(len(result.test_results), 4000)
+            self.assertIn("FAILED tests/test_app.py::test_bad", result.test_results)
+            self.assertNotIn("supersecretvalue123", result.test_results)
 
     def test_verification_diagnostics_are_capped(self) -> None:
         from coding_agent.verification import VerificationReport
@@ -348,6 +353,465 @@ class ValidateChangesTests(unittest.TestCase):
             self.assertTrue(
                 any("skipped" in status for status in _step_statuses(result, "inspect"))
             )
+
+    def test_bounded_diagnostics_include_streams_runner_and_failing_test_hints(
+        self,
+    ) -> None:
+        report = verification_module.VerificationReport()
+        stdout = (
+            "HEAD_SENTINEL\n"
+            + "\n".join(
+                f"FAILED tests/test_{index}.py::test_bad - AssertionError: boom"
+                for index in range(8)
+            )
+            + "\n"
+            + ("noise line\n" * 200)
+            + "TAIL_SENTINEL\nTOKEN=supersecretvalue123\n"
+        )
+        stderr = (
+            "ERROR tests/test_err_a.py::test_e - RuntimeError: bad\n"
+            "ERROR tests/test_err_b.py::test_c - ValueError: worse\n"
+            + ("stderr noise\n" * 200)
+            + "api_key=anothersecret456\n"
+        )
+        report.add_diagnostic(
+            "tests",
+            command="python -m pytest -q",
+            profile="project-tests",
+            runner="pytest",
+            exit_code=1,
+            output=f"STDOUT:\n{stdout}\nSTDERR:\n{stderr}",
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+        self.assertEqual(len(report.diagnostics), 1)
+        diagnostic = report.diagnostics[0]
+        self.assertEqual(diagnostic["runner"], "pytest")
+        self.assertEqual(diagnostic["exit_code"], 1)
+        self.assertTrue(diagnostic["untrusted"])
+        self.assertLessEqual(len(diagnostic["excerpt"]), 1200)
+        self.assertLessEqual(len(diagnostic["stdout_excerpt"]), 600)
+        self.assertLessEqual(len(diagnostic["stderr_excerpt"]), 600)
+        self.assertIn("HEAD_SENTINEL", diagnostic["stdout_excerpt"])
+        self.assertIn("[REDACTED]", diagnostic["stdout_excerpt"])
+        self.assertTrue(diagnostic["stderr_excerpt"])
+        self.assertLessEqual(len(diagnostic["failing_tests"]), 5)
+        self.assertTrue(
+            all(len(hint) <= 240 for hint in diagnostic["failing_tests"])
+        )
+        self.assertTrue(
+            any("tests/test_0.py::test_bad" in hint for hint in diagnostic["failing_tests"])
+        )
+        self.assertTrue(
+            any("tests/test_err_a.py::test_e" in hint for hint in diagnostic["failing_tests"])
+        )
+        serialized = json.dumps(report.diagnostics)
+        self.assertNotIn("supersecretvalue123", serialized)
+        self.assertNotIn("anothersecret456", serialized)
+
+    def test_recognized_node_test_command_runs_through_stubbed_terminal(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(
+                project,
+                "package.json",
+                json.dumps(
+                    {
+                        "name": "sample",
+                        "scripts": {"test": "vitest run"},
+                    }
+                ),
+            )
+            _write(project, "src/app.js", "export const value = 1;\n")
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["src/app.js"],
+            )
+
+            with patch(
+                "coding_agent.tools.terminal.run_command",
+                return_value={
+                    "stdout": "1 test passed\n",
+                    "stderr": "",
+                    "returncode": 0,
+                    "error": None,
+                },
+            ) as run_command:
+                result = validate_changes(state)
+
+            self.assertEqual(result.validation_status, "passed")
+            self.assertEqual(result.tests_status, "passed")
+            self.assertTrue(result.tests_executed)
+            self.assertEqual(result.tests_scope, "full")
+            self.assertIn("Command: npm test", result.test_results)
+            run_command.assert_called_once()
+            args, kwargs = run_command.call_args
+            self.assertEqual(args[0], "npm test")
+            self.assertEqual(kwargs.get("working_directory"), temp_dir)
+
+    def test_unavailable_node_runner_is_skipped_not_passed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(
+                project,
+                "package.json",
+                json.dumps(
+                    {
+                        "name": "sample",
+                        "scripts": {"test": "vitest run"},
+                    }
+                ),
+            )
+            _write(project, "src/app.js", "export const value = 1;\n")
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["src/app.js"],
+            )
+
+            with patch(
+                "coding_agent.tools.terminal.run_command",
+                return_value={
+                    "stdout": "",
+                    "stderr": (
+                        "'npm' is not recognized as an internal or external "
+                        "command, operable program or batch file."
+                    ),
+                    "returncode": 1,
+                    "error": None,
+                },
+            ):
+                result = validate_changes(state)
+
+            self.assertEqual(result.validation_status, "failed")
+            self.assertEqual(result.tests_status, "unavailable")
+            self.assertFalse(result.tests_executed)
+            self.assertEqual(_step_statuses(result, "tests"), ["skipped"])
+            diagnostic = result.verification_diagnostics[0]
+            self.assertEqual(diagnostic["check"], "tests")
+            self.assertEqual(diagnostic["command"], "npm test")
+            self.assertEqual(diagnostic["runner"], "npm")
+            self.assertEqual(diagnostic["exit_code"], 1)
+            self.assertIn("not recognized", diagnostic["stderr_excerpt"])
+
+    def test_unsafe_configured_test_command_is_never_executed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(project, "app.py", "VALUE = 1\n")
+            _write(
+                project,
+                "tests/test_app.py",
+                "def test_ok():\n    assert True\n",
+            )
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["app.py"],
+                test_commands=["python -m pytest -q && touch pwned.py"],
+            )
+
+            with (
+                patch("coding_agent.tools.terminal.run_command") as run_command,
+                patch("coding_agent.tools.terminal.run_tests") as run_tests,
+            ):
+                result = validate_changes(state)
+
+            run_command.assert_not_called()
+            run_tests.assert_not_called()
+            self.assertFalse((project / "pwned.py").exists())
+            self.assertEqual(result.validation_status, "failed")
+            self.assertEqual(result.tests_status, "unavailable")
+            self.assertFalse(result.tests_executed)
+            self.assertEqual(_step_statuses(result, "tests"), ["skipped", "skipped"])
+            diagnostic = result.verification_diagnostics[0]
+            self.assertEqual(diagnostic["check"], "tests")
+            self.assertEqual(diagnostic["exit_code"], None)
+            self.assertIn("not recognized/safe", diagnostic["excerpt"])
+
+    def test_targeted_python_tests_run_affected_files_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(project, "app.py", "VALUE = 1\n")
+            _write(
+                project,
+                "tests/test_app.py",
+                "def test_ok():\n    assert True\n",
+            )
+            _write(
+                project,
+                "tests/test_unrelated.py",
+                "def test_other():\n    assert True\n",
+            )
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["app.py"],
+            )
+
+            with patch(
+                "coding_agent.tools.terminal.run_tests",
+                return_value={
+                    "command": "python -m unittest -v tests.test_app",
+                    "runner": "unittest",
+                    "scope": "targeted",
+                    "stdout": "OK\n",
+                    "stderr": "",
+                    "returncode": 0,
+                    "error": None,
+                },
+            ) as run_tests:
+                result = validate_changes(state)
+
+            run_tests.assert_called_once_with(
+                temp_dir, targets=["tests/test_app.py"]
+            )
+            self.assertEqual(result.validation_status, "passed")
+            self.assertEqual(result.tests_status, "passed")
+            self.assertEqual(result.tests_scope, "targeted")
+            self.assertIn("Scope: targeted", result.test_results)
+
+    def test_targeted_selection_falls_back_to_full_suite_when_nothing_collected(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(project, "app.py", "VALUE = 1\n")
+            _write(
+                project,
+                "tests/test_app.py",
+                "def test_ok():\n    assert True\n",
+            )
+            _write(
+                project,
+                "tests/test_unrelated.py",
+                "def test_other():\n    assert True\n",
+            )
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["app.py"],
+            )
+
+            with patch(
+                "coding_agent.tools.terminal.run_tests",
+                side_effect=[
+                    {
+                        "command": "python -m unittest -v tests.test_app",
+                        "runner": "unittest",
+                        "scope": "targeted",
+                        "stdout": "",
+                        "stderr": "NO TESTS RAN\n",
+                        "returncode": 5,
+                        "error": None,
+                    },
+                    {
+                        "command": "python -m unittest discover -s tests -v",
+                        "runner": "unittest",
+                        "scope": "full",
+                        "stdout": "OK\n",
+                        "stderr": "",
+                        "returncode": 0,
+                        "error": None,
+                    },
+                ],
+            ) as run_tests:
+                result = validate_changes(state)
+
+            self.assertEqual(run_tests.call_count, 2)
+            first_args, first_kwargs = run_tests.call_args_list[0]
+            self.assertEqual(first_args, (temp_dir,))
+            self.assertEqual(first_kwargs.get("targets"), ["tests/test_app.py"])
+            second_args, second_kwargs = run_tests.call_args_list[1]
+            self.assertEqual(second_args, (temp_dir,))
+            self.assertEqual(second_kwargs, {})
+            self.assertEqual(result.validation_status, "passed")
+            self.assertEqual(result.tests_status, "passed")
+            self.assertEqual(result.tests_scope, "full")
+            self.assertIn("fallback", result.test_results)
+            self.assertTrue(
+                any(
+                    "fell back to the full suite" in str(step.get("detail"))
+                    for step in result.verification_steps
+                    if step.get("name") == "tests"
+                )
+            )
+
+    def test_test_discovery_skips_heavy_hidden_dirs_and_is_bounded(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            for directory in (
+                "node_modules",
+                ".hidden",
+                ".venv",
+                "build",
+                "dist",
+                "vendor",
+                "__pycache__",
+            ):
+                _write(project, f"{directory}/test_ignored.py", "def test_x():\n    pass\n")
+            _write(project, "tests/test_a.py", "def test_a():\n    pass\n")
+            _write(project, "tests/test_b.py", "def test_b():\n    pass\n")
+            _write(project, "tests/helper.py", "VALUE = 1\n")
+
+            files, truncated = verification_module._discover_test_files(project)
+            relative = {path.relative_to(project).as_posix() for path in files}
+            self.assertEqual(relative, {"tests/test_a.py", "tests/test_b.py"})
+            self.assertFalse(truncated)
+
+            for index in range(8):
+                _write(
+                    project,
+                    f"tests/test_cap_{index}.py",
+                    "def test_cap():\n    pass\n",
+                )
+            with patch.object(verification_module, "_MAX_TEST_FILES", 3):
+                capped, truncated = verification_module._discover_test_files(project)
+            self.assertEqual(len(capped), 3)
+            self.assertTrue(truncated)
+
+            with patch.object(verification_module, "_MAX_TEST_SCAN_FILES", 2):
+                scanned, truncated = verification_module._discover_test_files(project)
+            self.assertLessEqual(len(scanned), 2)
+            self.assertTrue(truncated)
+
+            with patch.object(verification_module, "_MAX_TEST_SCAN_DIRS", 1):
+                _files, truncated = verification_module._discover_test_files(project)
+            self.assertTrue(truncated)
+
+    def test_timeout_preserves_partial_output_in_terminal_result(self) -> None:
+        with patch(
+            "coding_agent.tools.terminal.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(
+                cmd="python -m pytest -q",
+                timeout=5,
+                output="PARTIAL STDOUT\n",
+                stderr="PARTIAL STDERR\n",
+            ),
+        ):
+            result = verification_module.terminal.run_command(
+                "python -m pytest -q", timeout=5
+            )
+
+        self.assertEqual(result["error"], "timeout")
+        self.assertEqual(result["returncode"], -1)
+        self.assertIn("PARTIAL STDOUT", result["stdout"])
+        self.assertIn("PARTIAL STDERR", result["stderr"])
+        self.assertIn("timed out after 5 seconds", result["stderr"])
+
+    def test_test_runner_timeout_is_failed_with_bounded_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(project, "app.py", "VALUE = 1\n")
+            _write(
+                project,
+                "tests/test_app.py",
+                "def test_ok():\n    assert True\n",
+            )
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["app.py"],
+            )
+
+            with patch(
+                "coding_agent.tools.terminal.run_tests",
+                return_value={
+                    "command": "python -m unittest discover -s tests -v",
+                    "runner": "unittest",
+                    "scope": "full",
+                    "stdout": "PARTIAL STDOUT\n",
+                    "stderr": (
+                        "PARTIAL STDERR\nCommand timed out after 120 seconds."
+                    ),
+                    "returncode": -1,
+                    "error": "timeout",
+                },
+            ):
+                result = validate_changes(state)
+
+            self.assertEqual(result.validation_status, "failed")
+            self.assertEqual(result.tests_status, "failed")
+            self.assertTrue(result.tests_executed)
+            self.assertTrue(
+                any("timed out" in error for error in result.validation_errors)
+            )
+            diagnostic = result.verification_diagnostics[0]
+            self.assertEqual(diagnostic["check"], "tests")
+            self.assertEqual(diagnostic["exit_code"], -1)
+            self.assertIn("PARTIAL STDOUT", diagnostic["stdout_excerpt"])
+            self.assertIn("PARTIAL STDERR", diagnostic["stderr_excerpt"])
+
+    def test_direct_execution_timeout_records_output_and_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(project, "script.py", "print('hello')\n")
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["script.py"],
+            )
+
+            with patch(
+                "coding_agent.tools.terminal.run_command",
+                return_value={
+                    "stdout": "DIRECT STDOUT\n",
+                    "stderr": "DIRECT STDERR\nCommand timed out after 120 seconds.",
+                    "returncode": -1,
+                    "error": "timeout",
+                },
+            ):
+                result = validate_changes(state)
+
+            self.assertEqual(result.validation_status, "failed")
+            self.assertEqual(result.tests_status, "not_run")
+            self.assertFalse(result.tests_executed)
+            self.assertTrue(
+                any("timed out" in error for error in result.validation_errors)
+            )
+            diagnostic = result.verification_diagnostics[0]
+            self.assertEqual(diagnostic["check"], "execution")
+            self.assertEqual(diagnostic["runner"], "python")
+            self.assertIn("DIRECT STDOUT", diagnostic["stdout_excerpt"])
+            self.assertIn("DIRECT STDERR", diagnostic["stderr_excerpt"])
+
+    def test_non_python_syntax_failure_is_fatal_when_validator_reports_it(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            target = _write(project, "broken.js", "function broken( {\n")
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["broken.js"],
+            )
+
+            with patch(
+                "coding_agent.tools.terminal.check_source_syntax",
+                return_value={
+                    "valid": False,
+                    "error": "Syntax error at line 1",
+                },
+            ) as check_syntax:
+                result = validate_changes(state)
+
+            check_syntax.assert_called_once_with(target)
+            self.assertEqual(result.validation_status, "failed")
+            self.assertIn("failed", _step_statuses(result, "syntax"))
+            self.assertTrue(
+                any("Syntax error" in error for error in result.validation_errors)
+            )
+
+    def test_unsupported_language_syntax_is_recorded_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(project, "app.js", "export const value = 1;\n")
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["app.js"],
+            )
+
+            result = validate_changes(state)
+
+            self.assertEqual(result.validation_status, "passed")
+            self.assertEqual(_step_statuses(result, "syntax"), ["skipped"])
+            self.assertEqual(result.tests_status, "not_run")
+            self.assertFalse(result.tests_executed)
+            self.assertEqual(result.lint_status, "skipped")
 
 
 class RecoveryLoopTests(unittest.TestCase):
