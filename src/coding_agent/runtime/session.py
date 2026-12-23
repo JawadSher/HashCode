@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -140,12 +141,40 @@ class AgentSession:
     context_compactions: int = 0
     context_tokens: int = 0
     cancelled: bool = False
+    _state_lock: Any = field(
+        default_factory=threading.RLock, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         self.agent_mode = normalize_mode(self.agent_mode)
 
     def add_message(self, message: dict[str, Any]) -> None:
         self.messages.append(message)
+
+    def record_denial(self, message: str) -> None:
+        """Record one denial without losing concurrent read-side updates."""
+        with self._state_lock:
+            self.denials.append(message)
+
+    def record_inspected_file(self, path: str) -> None:
+        """Record a successful file read without duplicate concurrent entries."""
+        with self._state_lock:
+            if path and path not in self.inspected_files:
+                self.inspected_files.append(path)
+
+    def record_modified_file(self, path: str) -> None:
+        with self._state_lock:
+            if path and path not in self.modified_files:
+                self.modified_files.append(path)
+
+    def record_deleted_path(self, path: str) -> None:
+        with self._state_lock:
+            if path and path not in self.deleted_paths:
+                self.deleted_paths.append(path)
+
+    def mark_git_inspected(self) -> None:
+        with self._state_lock:
+            self.git_inspected = True
 
     def note_call(self, name: str, arguments: dict[str, Any]) -> int:
         """Record a proposed tool call and return how often it has been seen."""

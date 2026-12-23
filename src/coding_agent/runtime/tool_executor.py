@@ -180,7 +180,7 @@ def _mode_denial(
             or project_dir
         ),
     )
-    session.denials.append(f"{call.name}: denied by agent mode '{mode_name}'")
+    session.record_denial(f"{call.name}: denied by agent mode '{mode_name}'")
     emit_event(
         "permission_decision",
         tool=call.name,
@@ -403,25 +403,22 @@ def _record_side_effect(
     if not path:
         return False
     if call.name in _READ_TOOLS:
-        if path not in session.inspected_files:
-            session.inspected_files.append(path)
+        session.record_inspected_file(path)
         return False
     if call.name == "git_restore":
         if raw.get("already_clean"):
             return False
         if raw.get("method") == "removed_agent_created_untracked_file":
-            if raw.get("success") and path not in session.deleted_paths:
-                session.deleted_paths.append(path)
-        elif path not in session.modified_files:
-            session.modified_files.append(path)
+            if raw.get("success"):
+                session.record_deleted_path(path)
+        else:
+            session.record_modified_file(path)
         return True
     if call.name in _WRITE_TOOLS and not raw.get("already_present"):
-        if path not in session.modified_files:
-            session.modified_files.append(path)
+        session.record_modified_file(path)
         return True
     if call.name in _DELETE_TOOLS:
-        if path not in session.deleted_paths:
-            session.deleted_paths.append(path)
+        session.record_deleted_path(path)
         return True
     return False
 
@@ -635,11 +632,11 @@ def execute_tool_call(
 
     if permission.decision == DENY:
         if permission.rule == "project_boundary":
-            session.denials.append(f"{call.name}: outside project boundary")
+            session.record_denial(f"{call.name}: outside project boundary")
         elif permission.rule in {"readonly_mode", "rule_override"}:
-            session.denials.append(f"{call.name}: denied")
+            session.record_denial(f"{call.name}: denied")
         else:
-            session.denials.append(f"{call.name}: {permission.reason}")
+            session.record_denial(f"{call.name}: {permission.reason}")
         emit_event(
             "tool_result",
             tool=call.name,
@@ -659,14 +656,14 @@ def execute_tool_call(
             summary = str(snapshot.get("summary") or "")
             session.git_status_summary = summary
             if snapshot.get("clean"):
-                session.git_inspected = True
+                session.mark_git_inspected()
             else:
                 error = (
                     "Existing user changes were detected in Git. Inspect them "
                     "with git_status and git_diff before modifying files so "
                     "unrelated work is preserved."
                 )
-                session.denials.append(f"{call.name}: git inspection required")
+                session.record_denial(f"{call.name}: git inspection required")
                 emit_event(
                     "permission_decision",
                     tool=call.name,
@@ -698,7 +695,7 @@ def execute_tool_call(
         preview, diff = _approval_context(spec, effective_arguments, project_dir)
         if preview and preview.get("_error"):
             error = str(preview.get("_error"))
-            session.denials.append(f"{call.name}: {error}")
+            session.record_denial(f"{call.name}: {error}")
             failed = PermissionDecision(
                 decision=DENY,
                 reason=error,
@@ -760,7 +757,7 @@ def execute_tool_call(
                 risk=spec.risk,
                 target=path_label,
             )
-            session.denials.append(f"{call.name}: rejected by user")
+            session.record_denial(f"{call.name}: rejected by user")
             emit_event(
                 "tool_result",
                 tool=call.name,
@@ -794,7 +791,7 @@ def execute_tool_call(
         )
     if cached is not None:
         if call.name in _GIT_INSPECTION_TOOLS:
-            session.git_inspected = True
+            session.mark_git_inspected()
         _record_side_effect(session, call, cached.get("result"))
         emit_event(
             "tool_result",
@@ -849,7 +846,7 @@ def execute_tool_call(
     )
     if envelope.get("success"):
         if call.name in _GIT_INSPECTION_TOOLS:
-            session.git_inspected = True
+            session.mark_git_inspected()
         progressed = _record_side_effect(session, call, envelope.get("result"))
         if progressed or call.name in {"run_command", "run_tests"}:
             session.workspace_revision += 1
@@ -891,60 +888,84 @@ def execute_tool_call(
     return truncate_tool_result(envelope, session.max_output_chars)
 
 
-def _parallelizable(
-    calls: list[ToolCall],
+_MAX_PARALLEL_READ_WORKERS = 4
+
+
+def _parallel_safe_read(
+    call: ToolCall,
+    *,
     registry: ToolRegistry,
     policy: PermissionPolicy,
     project_dir: str,
+    session: AgentSession,
 ) -> bool:
-    """Only independent, read-only, auto-allowed calls may run in parallel."""
-    if len(calls) < 2:
+    """Return whether one call may join a parallel read-only segment.
+
+    The pre-evaluation is side-effect free with respect to approvals: it only
+    inspects registry metadata and classifies the call. Approval prompts and
+    denial/approval recording happen later when a barrier call executes.
+    """
+    if call.parse_error or call.validation_errors:
         return False
-    for call in calls:
-        if call.parse_error or call.validation_errors:
+    spec = registry.get(call.name)
+    if spec is None or not spec.read_only:
+        return False
+    effective_arguments = _effective_arguments(spec, call.arguments, project_dir)
+    if validate_tool_arguments(spec, effective_arguments):
+        return False
+
+    policy_mode = normalize_mode(getattr(policy, "agent_mode", "build"))
+    session_mode = normalize_mode(session.agent_mode)
+    command = str(effective_arguments.get("command", "") or "")
+    command_is_safe = bool(command) and policy.rules.safe_validation(command)
+    for mode_name in {policy_mode, session_mode}:
+        offered, _reason = mode_offers_tool(mode_name, call.name)
+        if not offered:
             return False
-        spec = registry.get(call.name)
-        if spec is None or not spec.read_only:
-            return False
-        if validate_tool_arguments(spec, call.arguments):
-            return False
-        decision = policy.evaluate(
-            spec.name,
-            spec.permission,
-            call.arguments,
-            project_dir=project_dir,
+        allowed, _reason = mode_allows_tool(
+            mode_name,
+            call.name,
+            permission=spec.permission,
+            arguments=effective_arguments,
+            command_is_safe=command_is_safe,
         )
-        if decision.decision != ALLOW:
+        if not allowed:
             return False
-    return True
+
+    decision = policy.evaluate(
+        spec.name,
+        spec.permission,
+        effective_arguments,
+        project_dir=project_dir,
+        approval_stage=spec.approval_stage,
+        description=spec.description,
+    )
+    return decision.decision == ALLOW
 
 
-def execute_tool_calls(
+def _execute_read_segment(
     calls: list[ToolCall],
     *,
     registry: ToolRegistry,
     policy: PermissionPolicy,
     project_dir: str,
     session: AgentSession,
-    timeout: int = TOOL_TIMEOUT_SECONDS,
+    timeout: int,
 ) -> list[dict[str, Any]]:
-    """Execute a batch of calls, parallelizing only safe read-only calls."""
-    if not calls:
-        return []
-    if not _parallelizable(calls, registry, policy, project_dir):
+    """Execute one contiguous safe read-only segment, preserving call order."""
+    if len(calls) == 1:
         return [
             execute_tool_call(
-                call,
+                calls[0],
                 registry=registry,
                 policy=policy,
                 project_dir=project_dir,
                 session=session,
                 timeout=timeout,
             )
-            for call in calls
         ]
 
-    max_workers = min(4, len(calls))
+    max_workers = min(_MAX_PARALLEL_READ_WORKERS, len(calls))
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = [
             executor.submit(
@@ -967,3 +988,69 @@ def execute_tool_calls(
                     _error_envelope(call.name, f"Tool execution failed: {exc}")
                 )
         return results
+
+
+def execute_tool_calls(
+    calls: list[ToolCall],
+    *,
+    registry: ToolRegistry,
+    policy: PermissionPolicy,
+    project_dir: str,
+    session: AgentSession,
+    timeout: int = TOOL_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    """Execute a batch in order, parallelizing contiguous safe read segments.
+
+    Non-read-only, ASK, denied, and invalid calls are single sequential
+    barriers. Each preceding read segment is fully awaited before a barrier
+    starts, and later read segments only start after the barrier completes, so
+    reads never observe partial side effects and results keep call order.
+    """
+    if not calls:
+        return []
+
+    results: list[dict[str, Any]] = []
+    index = 0
+    total = len(calls)
+    while index < total:
+        if _parallel_safe_read(
+            calls[index],
+            registry=registry,
+            policy=policy,
+            project_dir=project_dir,
+            session=session,
+        ):
+            end = index + 1
+            while end < total and _parallel_safe_read(
+                calls[end],
+                registry=registry,
+                policy=policy,
+                project_dir=project_dir,
+                session=session,
+            ):
+                end += 1
+            results.extend(
+                _execute_read_segment(
+                    calls[index:end],
+                    registry=registry,
+                    policy=policy,
+                    project_dir=project_dir,
+                    session=session,
+                    timeout=timeout,
+                )
+            )
+            index = end
+            continue
+
+        results.append(
+            execute_tool_call(
+                calls[index],
+                registry=registry,
+                policy=policy,
+                project_dir=project_dir,
+                session=session,
+                timeout=timeout,
+            )
+        )
+        index += 1
+    return results

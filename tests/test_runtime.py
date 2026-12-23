@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +21,7 @@ from coding_agent.runtime import (
     parse_tool_arguments,
     run_agent_loop,
 )
+from coding_agent.runtime import tool_executor as tool_executor_module
 from coding_agent.runtime.agent_loop import _initial_user_message
 from coding_agent.tools.registry import (
     REGISTRY,
@@ -423,6 +426,298 @@ class ToolExecutorTests(unittest.TestCase):
             self.assertEqual([result["success"] for result in results], [True, True])
             self.assertIn("A = 1", results[0]["result"]["content"])
             self.assertIn("B = 2", results[1]["result"]["content"])
+
+    def test_mixed_batch_segments_parallel_reads_around_write_in_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")
+            Path(temp_dir, "b.py").write_text("B = 2\n", encoding="utf-8")
+            Path(temp_dir, "c.py").write_text("C = 3\n", encoding="utf-8")
+            session = AgentSession(project_dir=temp_dir)
+            session.git_inspected = True
+            calls = [
+                ToolCall(id="r1", name="read_file", arguments={"path": "a.py"}),
+                ToolCall(id="r2", name="read_file", arguments={"path": "b.py"}),
+                ToolCall(
+                    id="w1",
+                    name="create_file",
+                    arguments={"path": "new.txt", "content": "WRITTEN\n"},
+                ),
+                ToolCall(id="r3", name="read_file", arguments={"path": "new.txt"}),
+                ToolCall(id="r4", name="read_file", arguments={"path": "c.py"}),
+            ]
+            original_execute = tool_executor_module.execute_tool_call
+            lock = threading.Lock()
+            events: list[tuple[str, str]] = []
+            active = 0
+            write_overlapped = False
+            first_reads = threading.Barrier(2)
+            last_reads = threading.Barrier(2)
+
+            def tracked(call, **kwargs):
+                nonlocal active, write_overlapped
+                path = str(call.arguments.get("path", ""))
+                with lock:
+                    active += 1
+                    events.append(("start", call.id))
+                    if call.name == "create_file" and active != 1:
+                        write_overlapped = True
+                try:
+                    if call.name == "read_file" and path in {"a.py", "b.py"}:
+                        first_reads.wait(timeout=3)
+                    elif call.name == "read_file" and path in {"new.txt", "c.py"}:
+                        last_reads.wait(timeout=3)
+                    return original_execute(call, **kwargs)
+                finally:
+                    with lock:
+                        events.append(("end", call.id))
+                        active -= 1
+
+            with patch.object(
+                tool_executor_module, "execute_tool_call", new=tracked
+            ):
+                results = execute_tool_calls(
+                    calls,
+                    registry=REGISTRY,
+                    policy=_policy(),
+                    project_dir=temp_dir,
+                    session=session,
+                )
+
+            self.assertEqual(len(results), 5)
+            self.assertTrue(all(result["success"] for result in results), results)
+            self.assertIn("A = 1", results[0]["result"]["content"])
+            self.assertIn("B = 2", results[1]["result"]["content"])
+            self.assertEqual(results[2]["tool"], "create_file")
+            self.assertIn("WRITTEN", results[3]["result"]["content"])
+            self.assertIn("C = 3", results[4]["result"]["content"])
+            self.assertFalse(write_overlapped)
+
+            positions = {event: index for index, event in enumerate(events)}
+            self.assertLess(
+                max(positions[("end", "r1")], positions[("end", "r2")]),
+                positions[("start", "w1")],
+            )
+            self.assertLess(
+                positions[("end", "w1")],
+                min(positions[("start", "r3")], positions[("start", "r4")]),
+            )
+
+    def test_ask_denied_and_invalid_calls_are_sequential_barriers(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            tempfile.TemporaryDirectory() as outside_dir,
+        ):
+            Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")
+            Path(temp_dir, "b.py").write_text("B = 2\n", encoding="utf-8")
+            Path(temp_dir, "c.py").write_text("C = 3\n", encoding="utf-8")
+            Path(temp_dir, "d.py").write_text("D = 4\n", encoding="utf-8")
+            outside = Path(outside_dir, "outside.txt")
+            outside.write_text("OUTSIDE\n", encoding="utf-8")
+            session = AgentSession(project_dir=temp_dir)
+            session.git_inspected = True
+
+            prompts: list[str] = []
+            answers = iter(["yes", "no"])
+
+            def answer(prompt: str) -> str:
+                prompts.append(prompt)
+                return next(answers)
+
+            policy = PermissionPolicy(mode="ask", input_fn=answer)
+            calls = [
+                ToolCall(id="r1", name="read_file", arguments={"path": "a.py"}),
+                ToolCall(id="r2", name="read_file", arguments={"path": "b.py"}),
+                ToolCall(
+                    id="ask-approved",
+                    name="create_file",
+                    arguments={"path": "approved.txt", "content": "ok\n"},
+                ),
+                ToolCall(
+                    id="ask-rejected",
+                    name="create_file",
+                    arguments={"path": "rejected.txt", "content": "no\n"},
+                ),
+                ToolCall(
+                    id="denied",
+                    name="read_file",
+                    arguments={"path": str(outside)},
+                ),
+                ToolCall(id="invalid", name="read_file", arguments={}),
+                ToolCall(id="r3", name="read_file", arguments={"path": "c.py"}),
+                ToolCall(id="r4", name="read_file", arguments={"path": "d.py"}),
+            ]
+            submitted_calls: list[str] = []
+
+            class _InlineExecutor:
+                def __init__(self, max_workers=None, *args, **kwargs):
+                    self.max_workers = max_workers
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc_info):
+                    return False
+
+                def submit(self, fn, *args, **kwargs):
+                    if args and isinstance(args[0], ToolCall):
+                        submitted_calls.append(args[0].id)
+                    future = Future()
+                    try:
+                        future.set_result(fn(*args, **kwargs))
+                    except BaseException as exc:  # noqa: BLE001
+                        future.set_exception(exc)
+                    return future
+
+                def shutdown(self, wait=True, *, cancel_futures=False):
+                    return None
+
+            with patch.object(
+                tool_executor_module, "ThreadPoolExecutor", new=_InlineExecutor
+            ):
+                results = execute_tool_calls(
+                    calls,
+                    registry=REGISTRY,
+                    policy=policy,
+                    project_dir=temp_dir,
+                    session=session,
+                )
+
+            self.assertEqual(len(results), 8)
+            self.assertTrue(results[0]["success"])
+            self.assertTrue(results[1]["success"])
+            self.assertTrue(results[2]["success"])
+            self.assertTrue((Path(temp_dir) / "approved.txt").is_file())
+            self.assertTrue(results[3].get("denied"))
+            self.assertEqual(results[3].get("rule"), "user_rejected")
+            self.assertFalse((Path(temp_dir) / "rejected.txt").exists())
+            self.assertTrue(results[4].get("denied"))
+            self.assertEqual(results[4].get("rule"), "project_boundary")
+            self.assertEqual(results[5].get("error_type"), "invalid_arguments")
+            self.assertTrue(results[6]["success"])
+            self.assertTrue(results[7]["success"])
+            self.assertEqual(len(prompts), 2)
+            self.assertEqual(submitted_calls, ["r1", "r2", "r3", "r4"])
+            self.assertEqual(
+                session.denials,
+                [
+                    "create_file: rejected by user",
+                    "read_file: outside project boundary",
+                ],
+            )
+
+    def test_parallel_reads_preserve_evidence_cache_and_session_lists(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            unique_names = [f"file_{index}.py" for index in range(4)]
+            for index, name in enumerate(unique_names):
+                Path(temp_dir, name).write_text(
+                    f"VALUE = {index}\n", encoding="utf-8"
+                )
+            names = [
+                unique_names[0],
+                unique_names[1],
+                unique_names[0],
+                unique_names[2],
+                unique_names[3],
+                unique_names[1],
+                unique_names[2],
+                unique_names[3],
+            ]
+            session = AgentSession(project_dir=temp_dir)
+            calls = [
+                ToolCall(id=f"r{index}", name="read_file", arguments={"path": name})
+                for index, name in enumerate(names)
+            ]
+            barrier = threading.Barrier(4)
+            original_execute = tool_executor_module.execute_tool_call
+
+            def synchronized_execute(call, **kwargs):
+                barrier.wait(timeout=3)
+                return original_execute(call, **kwargs)
+
+            with patch.object(
+                tool_executor_module,
+                "execute_tool_call",
+                new=synchronized_execute,
+            ):
+                results = execute_tool_calls(
+                    calls,
+                    registry=REGISTRY,
+                    policy=_policy(),
+                    project_dir=temp_dir,
+                    session=session,
+                )
+
+            self.assertEqual(len(results), len(names))
+            self.assertTrue(all(result["success"] for result in results), results)
+            for index, name in enumerate(names):
+                expected = f"VALUE = {unique_names.index(name)}\n"
+                self.assertIn(expected, results[index]["result"]["content"])
+            self.assertEqual(sorted(session.inspected_files), sorted(unique_names))
+            self.assertEqual(len(session.inspected_files), len(unique_names))
+            self.assertEqual(
+                session.evidence_store.stats()["entries"], len(unique_names)
+            )
+            for name in unique_names:
+                cached = session.evidence_store.lookup(
+                    "read_file", {"path": name}, temp_dir
+                )
+                self.assertIsNotNone(cached)
+                self.assertTrue(cached.get("cache_hit"))
+
+    def test_read_segment_uses_at_most_four_workers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            names = [f"file_{index}.py" for index in range(6)]
+            for index, name in enumerate(names):
+                Path(temp_dir, name).write_text(
+                    f"VALUE = {index}\n", encoding="utf-8"
+                )
+            session = AgentSession(project_dir=temp_dir)
+            calls = [
+                ToolCall(id=str(index), name="read_file", arguments={"path": name})
+                for index, name in enumerate(names)
+            ]
+            recorded_workers: list[int] = []
+
+            class _RecordingInlineExecutor:
+                def __init__(self, max_workers=None, *args, **kwargs):
+                    self.max_workers = max_workers
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc_info):
+                    return False
+
+                def submit(self, fn, *args, **kwargs):
+                    recorded_workers.append(int(self.max_workers))
+                    future = Future()
+                    try:
+                        future.set_result(fn(*args, **kwargs))
+                    except BaseException as exc:  # noqa: BLE001
+                        future.set_exception(exc)
+                    return future
+
+                def shutdown(self, wait=True, *, cancel_futures=False):
+                    return None
+
+            with patch.object(
+                tool_executor_module,
+                "ThreadPoolExecutor",
+                new=_RecordingInlineExecutor,
+            ):
+                results = execute_tool_calls(
+                    calls,
+                    registry=REGISTRY,
+                    policy=_policy(),
+                    project_dir=temp_dir,
+                    session=session,
+                )
+
+            self.assertEqual(len(results), 6)
+            self.assertTrue(all(result["success"] for result in results), results)
+            self.assertIn(4, recorded_workers)
+            self.assertEqual(max(recorded_workers), 4)
+            self.assertTrue(all(workers <= 4 for workers in recorded_workers))
 
 
 class AgentLoopRuntimeTests(unittest.TestCase):
