@@ -20,6 +20,7 @@ from coding_agent.graph.edges import (
     route_after_investigate,
     route_after_propose,
     route_after_research,
+    route_after_validate,
 )
 from coding_agent.modes import (
     AGENT_MODES,
@@ -214,6 +215,41 @@ class WorkflowOutcomeRoutingTests(unittest.TestCase):
             ),
             "validate_changes",
         )
+
+    def test_validate_routes_build_failures_to_loop_and_non_build_to_proposal(
+        self,
+    ) -> None:
+        failed = _state(
+            BUILD,
+            validation_status="failed",
+            retry_count=1,
+            max_retries=3,
+        )
+        self.assertEqual(route_after_validate(failed), "agent_loop")
+        exhausted = _state(
+            BUILD,
+            validation_status="failed",
+            retry_count=3,
+            max_retries=3,
+        )
+        self.assertEqual(route_after_validate(exhausted), "final_report")
+        for mode in (PLAN, EXPLORE, REVIEW):
+            with self.subTest(mode=mode):
+                non_build = _state(
+                    mode,
+                    validation_status="failed",
+                    retry_count=1,
+                    max_retries=3,
+                )
+                self.assertEqual(
+                    route_after_validate(non_build), "propose_solution"
+                )
+        passed = _state(
+            BUILD,
+            validation_status="passed",
+            pending_tasks=["next"],
+        )
+        self.assertEqual(route_after_validate(passed), "prepare_next_task")
 
     def test_proposal_routes_every_explicit_outcome(self) -> None:
         for mode in (BUILD, PLAN, EXPLORE, REVIEW):
@@ -411,6 +447,7 @@ def _invoke_graph(
     fake: _GraphLLM,
     mode: str = BUILD,
     max_steps: int | None = None,
+    max_retries: int | None = None,
     session_factory=None,
     inputs: list[str] | None = None,
 ) -> dict:
@@ -419,6 +456,8 @@ def _invoke_graph(
     initial = create_initial_state()
     initial["agent_mode"] = mode
     initial["permission_mode"] = "auto"
+    if max_retries is not None:
+        initial["max_retries"] = max_retries
     if inputs is None:
         inputs = [str(target), "yes"] if mode == BUILD else [str(target)]
     patchers = [
@@ -479,6 +518,7 @@ class ErrorResearchRoutingTests(unittest.TestCase):
         self.assertIn(("investigate_error", "agent_loop"), edges_set)
         self.assertIn(("investigate_error", "research_problem"), edges_set)
         self.assertIn(("research_problem", "agent_loop"), edges_set)
+        self.assertIn(("validate_changes", "agent_loop"), edges_set)
 
     def test_research_problem_bounds_query_results_and_sources(self) -> None:
         state = AgentState(root_cause="Q" * 5000, project_directory=".")
@@ -645,6 +685,163 @@ class BoundedLoopGraphTests(unittest.TestCase):
             self.assertTrue((Path(temp_dir) / "new.py").is_file())
             self.assertEqual(fake.tool_requests, 2)
             self.assertEqual(fake.chat_calls, 0)
+
+    def test_failing_build_validation_routes_to_correction_loop_and_revalidates(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "app.py"
+            target.write_text("VALUE = 1\n", encoding="utf-8")
+            fake = _GraphLLM(
+                [
+                    _tool_reply(
+                        "create_file",
+                        {"path": "new.py", "content": "raise SystemExit(1)\n"},
+                    ),
+                    {"content": "Created new.py.", "tool_calls": []},
+                    _tool_reply(
+                        "replace_text",
+                        {
+                            "path": "new.py",
+                            "old_text": "raise SystemExit(1)",
+                            "new_text": "VALUE = 2\n",
+                        },
+                        call_id="call-2",
+                    ),
+                    {"content": "Corrected new.py.", "tool_calls": []},
+                ]
+            )
+
+            result = _invoke_graph(target=target, fake=fake)
+
+            self.assertEqual(fake.chat_calls, 0)
+            self.assertEqual(fake.tool_requests, 4)
+            self.assertEqual(result["validation_status"], "passed")
+            self.assertEqual(result["retry_count"], 1)
+            self.assertEqual(result["proposal_outcome"], "pending")
+            self.assertFalse(result.get("proposed_changes"))
+            self.assertEqual(
+                (Path(temp_dir) / "new.py").read_text(encoding="utf-8"),
+                "VALUE = 2\n",
+            )
+            correction_prompt = str(
+                fake.tool_messages[2][1].get("content") or ""
+            )
+            self.assertIn("Validation correction context", correction_prompt)
+            self.assertIn("Retry attempt: 1 of 5", correction_prompt)
+            self.assertIn("check=execution", correction_prompt)
+            self.assertIn("Direct execution validation failed", correction_prompt)
+            self.assertIn("Fresh file content: new.py", correction_prompt)
+            self.assertIn("raise SystemExit(1)", correction_prompt)
+            self.assertNotIn("proposal_failed", result["execution_status"])
+
+    def test_failing_validation_routes_to_loop_with_bounded_excerpt_and_no_proposal(
+        self,
+    ) -> None:
+        class _LoopOnlyLLM:
+            def __init__(self) -> None:
+                self.requests: list[list[dict]] = []
+                self.chat_calls = 0
+
+            def chat_with_tools(self, messages, tools, **kwargs):
+                self.requests.append([dict(message) for message in messages])
+                return {"content": "Observed the failing test.", "tool_calls": []}
+
+            def chat(self, messages, **kwargs):
+                self.chat_calls += 1
+                raise AssertionError("proposal chat must not be called")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (project / "tests").mkdir()
+            (project / "tests" / "test_app.py").write_text(
+                "def test_bad():\n    assert False\n", encoding="utf-8"
+            )
+            stubbed_output = {
+                "command": "python -m pytest -q",
+                "stdout": (
+                    "HEAD_SENTINEL\n"
+                    + ("noise line\n" * 400)
+                    + "FAILED tests/test_app.py::test_bad - AssertionError: boom\n"
+                    + ("more noise\n" * 400)
+                    + "TAIL_SENTINEL\n"
+                ),
+                "stderr": "",
+                "returncode": 1,
+                "error": None,
+            }
+            state = AgentState(
+                user_request="Fix app.py",
+                agent_mode=BUILD,
+                project_directory=temp_dir,
+                modified_files=["app.py"],
+                max_retries=3,
+            )
+            with (
+                patch(
+                    "coding_agent.tools.terminal.run_tests",
+                    return_value=stubbed_output,
+                ),
+                patch.object(nodes, "emit_event"),
+                redirect_stdout(io.StringIO()),
+            ):
+                failed = nodes.validate_changes(state)
+
+            self.assertEqual(failed.retry_count, 1)
+            self.assertEqual(route_after_validate(failed), "agent_loop")
+            self.assertEqual(failed.validation_status, "failed")
+            self.assertEqual(failed.verification_diagnostics[0]["check"], "tests")
+
+            fake = _LoopOnlyLLM()
+            with (
+                patch.object(nodes, "LLMClient", return_value=fake),
+                patch.object(nodes, "emit_event"),
+                redirect_stdout(io.StringIO()),
+            ):
+                result = nodes.agent_loop(failed)
+
+            self.assertEqual(fake.chat_calls, 0)
+            self.assertEqual(result.proposal_outcome, "pending")
+            self.assertEqual(result.execution_status, "agent_loop_complete")
+            prompt = str(fake.requests[0][1].get("content") or "")
+            self.assertIn("Validation correction context", prompt)
+            self.assertIn("FAILED tests/test_app.py::test_bad", prompt)
+            self.assertIn("HEAD_SENTINEL", prompt)
+            self.assertIn("TAIL_SENTINEL", prompt)
+            self.assertIn("exit_code=1", prompt)
+            self.assertIn("untrusted", prompt)
+
+    def test_retry_cap_stops_build_correction_without_starting_new_loop(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "app.py"
+            target.write_text("VALUE = 1\n", encoding="utf-8")
+            fake = _GraphLLM(
+                [
+                    _tool_reply(
+                        "create_file",
+                        {"path": "new.py", "content": "raise SystemExit(1)\n"},
+                    ),
+                    {"content": "Created new.py.", "tool_calls": []},
+                ]
+            )
+
+            result = _invoke_graph(target=target, fake=fake, max_retries=1)
+
+            self.assertEqual(fake.tool_requests, 2)
+            self.assertEqual(fake.chat_calls, 0)
+            self.assertEqual(result["validation_status"], "failed")
+            self.assertEqual(result["retry_count"], 1)
+            self.assertEqual(result["proposal_outcome"], "pending")
+            self.assertEqual(
+                len(result["verification_diagnostics"]), 1
+            )
+            self.assertEqual(
+                result["verification_diagnostics"][0]["check"], "execution"
+            )
+            self.assertFalse(result.get("proposed_changes"))
 
     def test_non_write_modes_report_completed_answers_without_proposal(
         self,

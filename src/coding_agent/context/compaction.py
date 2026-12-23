@@ -603,9 +603,12 @@ def _summary_priority(line: str) -> int:
             "- Denied operations",
             "- Unresolved failures",
             "- Validation errors",
+            "- Verification diagnostics",
             "- Verification steps",
             "- Test results",
             "- Lint results",
+            "- Retry attempt",
+            "- Current diff",
             "- Approval decisions",
             "- Security policy",
             "- Pending operations",
@@ -860,9 +863,18 @@ def summarize_messages(
         facts.get("unresolved_errors") or facts.get("tool_errors"),
     )
     add_fact("Validation errors", facts.get("validation_errors"))
+    add_fact(
+        "Verification diagnostics", facts.get("verification_diagnostics")
+    )
     add_fact("Verification steps", facts.get("verification_steps"))
     add_fact("Test results", facts.get("test_results"))
     add_fact("Lint results", facts.get("lint_results"))
+    if facts.get("retry_count"):
+        add_fact(
+            "Retry attempt",
+            f"{facts.get('retry_count')} of {facts.get('max_retries', '?')}",
+        )
+    add_fact("Current diff", facts.get("verification_diff"))
     add_fact("Root cause", facts.get("root_cause"))
     add_fact("Active evidence references", facts.get("evidence_references"))
     add_fact("Execution status", facts.get("execution_status"))

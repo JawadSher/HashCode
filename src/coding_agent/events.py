@@ -124,13 +124,13 @@ def _known_secrets() -> tuple[str, ...]:
     )
 
 
-def _redact_text(text: str) -> str:
+def _redact_text(text: str, max_chars: int | None = _MAX_FIELD_CHARS) -> str:
     for secret in _known_secrets():
         text = text.replace(secret, "[REDACTED]")
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
-    if len(text) > _MAX_FIELD_CHARS:
-        text = text[:_MAX_FIELD_CHARS] + "... [truncated]"
+    if max_chars is not None and len(text) > max_chars:
+        text = text[:max_chars] + "... [truncated]"
     return text
 
 

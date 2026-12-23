@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+from coding_agent.graph.edges import route_after_validate
 from coding_agent.graph.nodes import apply_changes, request_approval, validate_changes
 from coding_agent.state import AgentState
 from coding_agent.graph.nodes import prepare_next_task
@@ -75,6 +76,70 @@ class ValidationLoopTests(unittest.TestCase):
 
         self.assertEqual(result.validation_status, "failed")
         self.assertEqual(result.execution_status, "validation_failed")
+
+    def test_each_failed_validation_increments_retry_once_and_replaces_diagnostics(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["broken.py"],
+                max_retries=3,
+            )
+
+            first = validate_changes(state)
+            self.assertEqual(first.retry_count, 1)
+            self.assertEqual(len(first.verification_diagnostics), 1)
+            self.assertEqual(first.verification_diagnostics[0]["check"], "syntax")
+
+            second = validate_changes(first)
+            self.assertEqual(second.retry_count, 2)
+            self.assertEqual(len(second.verification_diagnostics), 1)
+            self.assertIn("Syntax error", second.verification_diagnostics[0]["excerpt"])
+
+    def test_successful_validation_clears_failure_flow_and_honors_pending_tasks(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            state = AgentState(
+                user_request="Fix app.py",
+                project_directory=temp_dir,
+                modified_files=["app.py"],
+                pending_tasks=["Follow up task"],
+                validation_status="failed",
+                execution_status="validation_failed",
+                validation_errors=["previous failure"],
+                retry_count=2,
+                max_retries=3,
+                verification_diagnostics=[
+                    {
+                        "check": "syntax",
+                        "command": "syntax-check",
+                        "profile": "syntax",
+                        "exit_code": None,
+                        "excerpt": "old diagnostic",
+                        "untrusted": True,
+                    }
+                ],
+            )
+
+            result = validate_changes(state)
+
+            self.assertEqual(result.validation_status, "passed")
+            self.assertEqual(result.execution_status, "validated")
+            self.assertEqual(result.validation_errors, [])
+            self.assertEqual(result.verification_diagnostics, [])
+            self.assertEqual(route_after_validate(result), "prepare_next_task")
+
+            next_state = prepare_next_task(result)
+            self.assertEqual(next_state.user_request, "Follow up task")
+            self.assertEqual(next_state.retry_count, 0)
+            self.assertEqual(next_state.validation_status, "pending")
+            self.assertEqual(next_state.verification_diagnostics, [])
 
     def test_llm_planned_file_creation_requires_stage_approval(self) -> None:
         operations = [

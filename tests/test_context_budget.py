@@ -692,6 +692,63 @@ class CompactionPreservationTests(unittest.TestCase):
             1,
         )
 
+    def test_compaction_preserves_verification_diagnostics_retry_and_diff(
+        self,
+    ) -> None:
+        messages = [
+            {"role": "system", "content": "SECURITY SYSTEM PROMPT"},
+            {"role": "user", "content": "Fix bug"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call-1", "content": "{" * 6000},
+        ]
+        facts = {
+            "user_request": "Fix bug",
+            "validation_errors": ["Project tests failed with return code 1."],
+            "verification_diagnostics": [
+                {
+                    "check": "tests",
+                    "command": "python -m pytest -q",
+                    "profile": "project-tests",
+                    "exit_code": 1,
+                    "excerpt": "FAILED tests/test_app.py::test_bad",
+                    "untrusted": True,
+                }
+            ],
+            "retry_count": 1,
+            "max_retries": 3,
+            "verification_diff": "-OLD_VALUE = 1\n+CURRENT_VALUE = 2",
+        }
+        result = compact_messages(
+            messages,
+            max_tokens=140,
+            keep_recent_units=1,
+            protected_facts=facts,
+        )
+        self.assertTrue(result.compacted)
+        summary = result.summary
+        for expected in (
+            "Validation errors",
+            "return code 1",
+            "Verification diagnostics",
+            "FAILED tests/test_app.py::test_bad",
+            "Retry attempt",
+            "1 of 3",
+            "Current diff",
+            "+CURRENT_VALUE = 2",
+        ):
+            self.assertIn(expected, summary)
+        self.assertLessEqual(len(summary), 4000)
+
     def test_giant_turn_with_protected_facts_inserts_one_summary(self) -> None:
         messages = [
             {"role": "system", "content": "SECURITY SYSTEM PROMPT"},

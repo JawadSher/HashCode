@@ -171,6 +171,13 @@ class AgentState(BaseModel):
     verification_diff: str = Field(
         default="", description="Unified diff generated for the applied changes"
     )
+    verification_diagnostics: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description=(
+            "Bounded structured failure diagnostics (check, command/profile, "
+            "exit code, untrusted excerpt)"
+        ),
+    )
     tests_executed: bool = Field(
         default=False, description="Whether a test command actually ran"
     )

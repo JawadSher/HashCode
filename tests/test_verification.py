@@ -117,6 +117,75 @@ class ValidateChangesTests(unittest.TestCase):
             self.assertTrue(
                 any("return code 1" in error for error in result.validation_errors)
             )
+            self.assertEqual(len(result.verification_diagnostics), 1)
+            diagnostic = result.verification_diagnostics[0]
+            self.assertEqual(diagnostic["check"], "tests")
+            self.assertEqual(diagnostic["exit_code"], 1)
+            self.assertTrue(diagnostic["untrusted"])
+            self.assertIn("1 failed", diagnostic["excerpt"])
+
+    def test_failing_test_diagnostic_is_bounded_prefers_failing_lines_and_redacts_secrets(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(project, "app.py", "VALUE = 1\n")
+            _write(project, "tests/test_app.py", "def test_bad():\n    assert False\n")
+            state = AgentState(
+                project_directory=temp_dir,
+                modified_files=["app.py"],
+                max_retries=3,
+            )
+            noisy = (
+                "HEAD_SENTINEL\n"
+                + ("noise line without useful detail\n" * 120)
+                + "FAILED tests/test_app.py::test_bad - AssertionError: boom\n"
+                + ("more noise line\n" * 120)
+                + "TAIL_SENTINEL\n"
+            )
+            with patch(
+                "coding_agent.tools.terminal.run_tests",
+                return_value={
+                    "command": "python -m pytest -q",
+                    "stdout": noisy,
+                    "stderr": "TOKEN=supersecretvalue123\n",
+                    "returncode": 1,
+                    "error": None,
+                },
+            ):
+                result = validate_changes(state)
+
+            self.assertEqual(len(result.verification_diagnostics), 1)
+            diagnostic = result.verification_diagnostics[0]
+            excerpt = diagnostic["excerpt"]
+            self.assertLessEqual(len(excerpt), 1200)
+            self.assertEqual(diagnostic["command"], "python -m pytest -q")
+            self.assertEqual(diagnostic["profile"], "project-tests")
+            self.assertIn("HEAD_SENTINEL", excerpt)
+            self.assertIn("TAIL_SENTINEL", excerpt)
+            self.assertIn("FAILED tests/test_app.py::test_bad", excerpt)
+            self.assertNotIn("supersecretvalue123", excerpt)
+            self.assertNotIn("supersecretvalue123", json.dumps(result.verification_diagnostics))
+
+    def test_verification_diagnostics_are_capped(self) -> None:
+        from coding_agent.verification import VerificationReport
+
+        report = VerificationReport()
+        for index in range(12):
+            report.add_diagnostic(
+                f"check-{index}",
+                command="cmd",
+                profile="test",
+                exit_code=index,
+                output=f"ERROR number {index}",
+            )
+
+        self.assertEqual(len(report.diagnostics), 8)
+        self.assertEqual(report.diagnostics[0]["check"], "check-0")
+        self.assertEqual(report.diagnostics[-1]["check"], "check-7")
+        self.assertTrue(
+            all(diagnostic["untrusted"] for diagnostic in report.diagnostics)
+        )
 
     def test_no_tests_never_claims_test_success(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -159,6 +228,10 @@ class ValidateChangesTests(unittest.TestCase):
             self.assertEqual(result.validation_status, "failed")
             self.assertEqual(result.tests_status, "unavailable")
             self.assertFalse(result.tests_executed)
+            self.assertEqual(result.verification_diagnostics[0]["exit_code"], None)
+            self.assertIn(
+                "No runner", result.verification_diagnostics[0]["excerpt"]
+            )
 
     def test_configured_linter_failure_fails_validation(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -197,6 +270,15 @@ class ValidateChangesTests(unittest.TestCase):
                     for error in result.validation_errors
                 )
             )
+            lint_diagnostic = next(
+                diagnostic
+                for diagnostic in result.verification_diagnostics
+                if diagnostic["check"] == "lint"
+            )
+            self.assertEqual(lint_diagnostic["profile"], "ruff")
+            self.assertIn("ruff", lint_diagnostic["command"])
+            self.assertEqual(lint_diagnostic["exit_code"], 1)
+            self.assertIn("E501", lint_diagnostic["excerpt"])
 
     def test_missing_linter_is_skipped_not_failed(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -281,11 +363,29 @@ class RecoveryLoopTests(unittest.TestCase):
 
             first = validate_changes(state)
             self.assertEqual(first.retry_count, 1)
-            self.assertEqual(route_after_validate(first), "propose_solution")
+            self.assertEqual(route_after_validate(first), "agent_loop")
 
             second = validate_changes(first)
             self.assertEqual(second.retry_count, 2)
             self.assertEqual(route_after_validate(second), "final_report")
+
+    def test_non_write_modes_keep_proposal_retry_routing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            _write(project, "broken.py", "def broken(:\n")
+            for mode in ("plan", "explore", "review"):
+                with self.subTest(mode=mode):
+                    state = AgentState(
+                        agent_mode=mode,
+                        project_directory=temp_dir,
+                        modified_files=["broken.py"],
+                        max_retries=2,
+                    )
+                    first = validate_changes(state)
+                    self.assertEqual(first.retry_count, 1)
+                    self.assertEqual(
+                        route_after_validate(first), "propose_solution"
+                    )
 
     def test_successful_validation_routes_to_next_task_or_final_report(self) -> None:
         state = AgentState(validation_status="passed", pending_tasks=["next"])

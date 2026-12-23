@@ -163,11 +163,18 @@ def route_after_apply(state: AgentState) -> str:
 
 
 def route_after_validate(state: AgentState) -> str:
-    """Route after validation — retry or finish."""
+    """Route after validation — retry or finish.
+
+    Build-mode failures with retry budget route back into the bounded dynamic
+    loop so it can act on the actual diagnostics and re-validate; non-write
+    modes retain the classic proposal path. Retry exhaustion always stops.
+    """
     if state.validation_status == "passed":
         if state.pending_tasks:
             return "prepare_next_task"
         return "final_report"
     if state.retry_count >= state.max_retries:
         return "final_report"
+    if mode_allows_writes(state.agent_mode):
+        return "agent_loop"
     return "propose_solution"

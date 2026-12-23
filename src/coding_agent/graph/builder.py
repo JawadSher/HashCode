@@ -117,6 +117,7 @@ def build_graph() -> StateGraph:
         "validate_changes",
         edges.route_after_validate,
         {
+            "agent_loop": "agent_loop",
             "propose_solution": "propose_solution",
             "prepare_next_task": "prepare_next_task",
             "final_report": "final_report",

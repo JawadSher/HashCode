@@ -600,6 +600,95 @@ class GraphPermissionTests(unittest.TestCase):
             self.assertIn("create_file", result.session_allowlist)
             self.assertTrue((Path(temp_dir) / "new.txt").is_file())
 
+    def test_correction_loop_writes_stay_permission_and_approval_gated(self) -> None:
+        class _ScriptedLLM:
+            def __init__(self) -> None:
+                self.replies = [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "create_file",
+                                "arguments": json.dumps(
+                                    {"path": "fixed.py", "content": "VALUE = 2\n"}
+                                ),
+                            }
+                        ],
+                    },
+                    {"content": "Could not create fixed.py.", "tool_calls": []},
+                ]
+                self.requests: list[list[dict]] = []
+
+            def chat_with_tools(self, messages, tools, **kwargs):
+                self.requests.append([dict(message) for message in messages])
+                return self.replies.pop(0)
+
+        cases = [
+            ("ask", "user_rejected"),
+            ("readonly", "permission_denied"),
+        ]
+        for permission_mode, expected_error_type in cases:
+            with (
+                self.subTest(permission_mode=permission_mode),
+                tempfile.TemporaryDirectory() as temp_dir,
+            ):
+                project = Path(temp_dir)
+                (project / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+                llm = _ScriptedLLM()
+                state = AgentState(
+                    user_request="Fix the validation failure",
+                    agent_mode="build",
+                    permission_mode=permission_mode,
+                    project_directory=temp_dir,
+                    current_file="app.py",
+                    modified_files=["app.py"],
+                    validation_status="failed",
+                    execution_status="validation_failed",
+                    validation_errors=["Project tests failed with return code 1."],
+                    verification_diagnostics=[
+                        {
+                            "check": "tests",
+                            "command": "python -m pytest -q",
+                            "profile": "project-tests",
+                            "exit_code": 1,
+                            "excerpt": "FAILED tests/test_app.py::test_bad",
+                            "untrusted": True,
+                        }
+                    ],
+                    retry_count=1,
+                    max_retries=3,
+                )
+                with (
+                    patch(
+                        "coding_agent.graph.nodes.LLMClient", return_value=llm
+                    ),
+                    patch("builtins.input", return_value="no") as ask,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    result = agent_loop(state)
+
+                self.assertFalse((project / "fixed.py").exists())
+                self.assertEqual(result.agent_loop_outcome, "completed_answer")
+                self.assertIn("denied/rejected", result.task_summary)
+                if permission_mode == "ask":
+                    ask.assert_called_once()
+                else:
+                    ask.assert_not_called()
+                tool_messages = [
+                    message
+                    for message in llm.requests[1]
+                    if message.get("role") == "tool"
+                ]
+                self.assertEqual(len(tool_messages), 1)
+                denial = json.loads(tool_messages[0]["content"])
+                self.assertTrue(denial["denied"])
+                self.assertEqual(denial["error_type"], expected_error_type)
+                self.assertIn(
+                    "Validation correction context",
+                    str(llm.requests[0][1].get("content") or ""),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

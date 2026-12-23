@@ -211,6 +211,80 @@ class AgentLoopTests(unittest.TestCase):
                 for expected in expected_items:
                     self.assertIn(expected, result.agent_findings.lower())
 
+    def test_correction_loop_gets_fresh_disk_content_diagnostics_and_retry_facts(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "app.py"
+            target.write_text("CURRENT_VALUE = 2\n", encoding="utf-8")
+            fake = _FakeLLM([{"content": "Fixed app.py.", "tool_calls": []}])
+            state = AgentState(
+                user_request="Fix app.py",
+                agent_mode="build",
+                project_directory=temp_dir,
+                current_file="app.py",
+                dependency_info={
+                    "target_file": "app.py",
+                    "input_category": "request",
+                },
+                relevant_code_snippets=["STALE_VALUE = 1\n"],
+                retrieved_code=[
+                    {"path": "app.py", "content": "STALE_RETRIEVED = 1\n"}
+                ],
+                modified_files=["app.py"],
+                validation_status="failed",
+                execution_status="validation_failed",
+                validation_errors=["Project tests failed with return code 1."],
+                verification_steps=[
+                    {
+                        "name": "tests",
+                        "status": "failed",
+                        "detail": "Test runner returned 1.",
+                    }
+                ],
+                verification_diagnostics=[
+                    {
+                        "check": "tests",
+                        "command": "python -m pytest -q",
+                        "profile": "project-tests",
+                        "exit_code": 1,
+                        "excerpt": (
+                            "FAILED tests/test_app.py::test_bad - "
+                            "AssertionError: boom"
+                        ),
+                        "untrusted": True,
+                    }
+                ],
+                verification_diff=(
+                    "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n"
+                    "-OLD_VALUE = 1\n+CURRENT_VALUE = 2\n"
+                ),
+                retry_count=1,
+                max_retries=3,
+            )
+
+            with patch("coding_agent.graph.nodes.LLMClient", return_value=fake):
+                result = agent_loop(state)
+
+            self.assertEqual(result.agent_loop_outcome, "completed_answer")
+            self.assertEqual(result.validation_status, "failed")
+            self.assertEqual(result.retry_count, 1)
+            user_prompt = str(fake.requests[0][1].get("content") or "")
+            self.assertIn("Validation correction context", user_prompt)
+            self.assertIn("Retry attempt: 1 of 3", user_prompt)
+            self.assertIn("check=tests", user_prompt)
+            self.assertIn("command=python -m pytest -q", user_prompt)
+            self.assertIn("exit_code=1", user_prompt)
+            self.assertIn("FAILED tests/test_app.py::test_bad", user_prompt)
+            self.assertIn("CURRENT_VALUE = 2", user_prompt)
+            self.assertIn("version=", user_prompt)
+            self.assertIn("read from disk at correction time", user_prompt)
+            self.assertIn("-OLD_VALUE = 1", user_prompt)
+            self.assertIn("untrusted", user_prompt)
+            self.assertNotEqual(fake.requests[0][1].get("content"), "")
+            self.assertNotIn("STALE_VALUE", user_prompt)
+            self.assertNotIn("STALE_RETRIEVED", user_prompt)
+
     def test_research_evidence_is_labeled_untrusted_and_keeps_permissions(
         self,
     ) -> None:

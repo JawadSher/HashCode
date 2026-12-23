@@ -16,17 +16,98 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from .events import _redact_text
 from .tools import terminal
 from .tools.change_tracker import FileChange
 from .tools.text_io import decode_bytes, read_text_file
 
 _MAX_DIFF_CHARS = 20_000
+_DIAGNOSTIC_EXCERPT_MAX_CHARS = 1200
+_MAX_DIAGNOSTICS = 8
+_DIAGNOSTIC_TRUNCATION_MARKER = "\n... [truncated] ...\n"
+_FAILURE_LINE_RE = re.compile(
+    r"(?i)(\berror\b|\bfailed\b|\bfailure\b|\bexception\b|traceback|"
+    r"assertionerror|assert\b|^\s*E\d{3}\b|\bfails?\b)"
+)
+
+
+def _bounded_label(value: Any, max_chars: int) -> str:
+    cleaned = " ".join(_redact_text(str(value or ""), max_chars=None).split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[: max(0, max_chars - 3)] + "..."
+
+
+def bounded_diagnostic_excerpt(
+    text: Any, max_chars: int = _DIAGNOSTIC_EXCERPT_MAX_CHARS
+) -> str:
+    """Return a secret-redacted, bounded excerpt of untrusted command output.
+
+    Large outputs keep the first and last portion plus up to half of the cap
+    for lines that look like failures, so actionable errors survive truncation.
+    """
+    raw = _redact_text(str(text or ""), max_chars=None).strip()
+    if not raw or max_chars <= 0:
+        return ""
+    if len(raw) <= max_chars:
+        return raw
+    marker = _DIAGNOSTIC_TRUNCATION_MARKER
+    if max_chars <= len(marker) + 2:
+        return raw[:max_chars]
+
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    failing: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        if line in seen or not _FAILURE_LINE_RE.search(line):
+            continue
+        seen.add(line)
+        failing.append(line)
+
+    if failing and max_chars > 2 * len(marker) + 40:
+        fail_text = "\n".join(failing)
+        fail_budget = min(
+            len(fail_text),
+            max(40, (max_chars - 2 * len(marker) - 2) // 2),
+        )
+        if len(fail_text) > fail_budget:
+            half = max(0, (fail_budget - len(marker)) // 2)
+            if half > 0:
+                fail_block = (
+                    fail_text[:half].rstrip()
+                    + marker
+                    + fail_text[-half:].lstrip()
+                )
+            else:
+                fail_block = fail_text[:fail_budget]
+        else:
+            fail_block = fail_text
+        remaining = max_chars - 2 * len(marker) - 2 - len(fail_block)
+        if remaining >= 20:
+            head_budget = remaining // 2
+            tail_budget = remaining - head_budget
+            head = raw[:head_budget].rstrip()
+            tail = raw[-tail_budget:].lstrip() if tail_budget > 0 else ""
+            parts = [part for part in (head, fail_block, tail) if part]
+            result = marker.join(parts)
+            if len(result) > max_chars:
+                result = result[:max_chars]
+            return result
+
+    available = max_chars - len(marker)
+    head_budget = available // 2
+    tail_budget = available - head_budget
+    head = raw[:head_budget].rstrip()
+    tail = raw[-tail_budget:].lstrip() if tail_budget > 0 else ""
+    result = marker.join(part for part in (head, tail) if part)
+    return result[:max_chars]
 
 
 # Explicit lint/format configuration only: a tool being installed is not the
@@ -51,10 +132,39 @@ class VerificationReport:
     lint_status: str = "not_configured"
     lint_results: str = ""
     test_results: str | None = None
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
     fatal: bool = False
 
     def add(self, name: str, status: str, detail: str = "") -> None:
         self.steps.append({"name": name, "status": status, "detail": detail})
+
+    def add_diagnostic(
+        self,
+        check: str,
+        *,
+        command: str = "",
+        profile: str = "",
+        exit_code: int | None = None,
+        output: Any = "",
+    ) -> None:
+        """Record one bounded, secret-safe failure diagnostic (untrusted)."""
+        if len(self.diagnostics) >= _MAX_DIAGNOSTICS:
+            return
+        normalized_code = (
+            exit_code
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool)
+            else None
+        )
+        self.diagnostics.append(
+            {
+                "check": _bounded_label(check or "verification", 80),
+                "command": _bounded_label(command, 240),
+                "profile": _bounded_label(profile, 120),
+                "exit_code": normalized_code,
+                "excerpt": bounded_diagnostic_excerpt(output),
+                "untrusted": True,
+            }
+        )
 
     def fail(self, error: str, *, fatal: bool = False) -> None:
         if error not in self.errors:
@@ -127,6 +237,12 @@ def inspect_files(
             text_file = read_text_file(target)
         except Exception as exc:  # noqa: BLE001 - unreadable file is a failure
             report.add("inspect", "failed", f"{relative}: {exc}")
+            report.add_diagnostic(
+                "inspect",
+                command="inspect modified file",
+                profile="file-inspection",
+                output=f"{relative}: {exc}",
+            )
             report.fail(f"Cannot read modified file {relative}: {exc}", fatal=True)
             continue
         line_count = len(text_file.text.splitlines())
@@ -213,6 +329,12 @@ def run_syntax_checks(
         if result.get("valid") is False:
             error = f"Syntax error in {relative}: {result.get('error')}"
             report.add("syntax", "failed", error)
+            report.add_diagnostic(
+                "syntax",
+                command=f"syntax-check {relative}",
+                profile="syntax",
+                output=error,
+            )
             report.fail(error, fatal=True)
         elif result.get("valid") is None:
             report.add(
@@ -246,18 +368,29 @@ def run_tests(report: VerificationReport, project_dir: str | Path) -> None:
 
     result = terminal.run_tests(project_dir)
     returncode = result.get("returncode")
+    stdout = str(result.get("stdout") or "")
+    stderr = str(result.get("stderr") or "")
+    command = str(result.get("command") or "project test runner")
     report.test_results = (
-        f"STDOUT:\n{result.get('stdout', '')}\n"
-        f"STDERR:\n{result.get('stderr', '')}\n"
+        f"STDOUT:\n{stdout}\n"
+        f"STDERR:\n{stderr}\n"
         f"Return code: {returncode}"
     )
     if returncode is None:
         report.tests_status = "unavailable"
         report.tests_executed = False
+        error_detail = str(result.get("error") or "Test runner unavailable.")
         report.add(
             "tests",
             "skipped",
-            str(result.get("error") or "Test runner unavailable."),
+            error_detail,
+        )
+        report.add_diagnostic(
+            "tests",
+            command=command,
+            profile="project-tests",
+            exit_code=None,
+            output="\n".join(part for part in (stdout, stderr, error_detail) if part),
         )
         report.fail(
             "Project tests were found but could not be executed "
@@ -271,6 +404,13 @@ def run_tests(report: VerificationReport, project_dir: str | Path) -> None:
     else:
         report.tests_status = "failed"
         report.add("tests", "failed", f"Test runner returned {returncode}.")
+        report.add_diagnostic(
+            "tests",
+            command=command,
+            profile="project-tests",
+            exit_code=returncode,
+            output=f"STDOUT:\n{stdout}\nSTDERR:\n{stderr}",
+        )
         report.fail(f"Project tests failed with return code {returncode}.")
 
 
@@ -286,19 +426,34 @@ def run_direct_execution(
         target = _target(root, relative)
         if not target.is_file() or target.suffix.lower() != ".py":
             continue
+        command = f'"{sys.executable}" "{target}"'
         result = terminal.run_command(
-            f'"{sys.executable}" "{target}"',
+            command,
             working_directory=str(root),
         )
+        stdout = str(result.get("stdout") or "")
+        stderr = str(result.get("stderr") or "")
+        returncode = result.get("returncode")
         run_results.append(
             f"Command: python {target}\n"
-            f"STDOUT:\n{result.get('stdout', '')}\n"
-            f"STDERR:\n{result.get('stderr', '')}\n"
-            f"Return code: {result.get('returncode')}"
+            f"STDOUT:\n{stdout}\n"
+            f"STDERR:\n{stderr}\n"
+            f"Return code: {returncode}"
         )
-        if result.get("returncode") != 0:
+        if returncode != 0:
             report.test_results = "\n\n".join(run_results)
             report.add("execution", "failed", f"{relative} exited non-zero.")
+            report.add_diagnostic(
+                "execution",
+                command=command,
+                profile="python-direct",
+                exit_code=returncode if isinstance(returncode, int) else None,
+                output="\n".join(
+                    part
+                    for part in (stdout, stderr, str(result.get("error") or ""))
+                    if part
+                ),
+            )
             report.fail(f"Direct execution validation failed for {target}.")
             return False
     if run_results:
@@ -393,8 +548,19 @@ def run_lint(
             outcomes.append(f"{linter.name}: skipped (tool not installed)")
             continue
         report.lint_status = "failed"
-        detail = output[:2000] if output else f"exit code {returncode}"
+        detail = (
+            _redact_text(output, max_chars=2000)
+            if output
+            else f"exit code {returncode}"
+        )
         outcomes.append(f"{linter.name}: failed ({detail})")
+        report.add_diagnostic(
+            "lint",
+            command=command,
+            profile=linter.name,
+            exit_code=returncode if isinstance(returncode, int) else None,
+            output=output,
+        )
         report.fail(f"{linter.name} reported problems in modified files.")
 
     report.lint_results = "\n".join(outcomes)
@@ -448,6 +614,7 @@ def verify_changes(
 __all__ = [
     "LintTool",
     "VerificationReport",
+    "bounded_diagnostic_excerpt",
     "generate_diff",
     "inspect_errors",
     "inspect_files",
