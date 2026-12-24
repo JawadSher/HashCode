@@ -461,8 +461,10 @@ are shown once with their actionable reason. The default theme is `opencode`
 to switch and save a preference. On legacy or non-UTF-8 terminals the markers
 fall back to ASCII. `/mode` displays the current mode; `/mode build`,
 `/mode plan`, `/mode explore`, or `/mode review` changes the session mode.
-`/status`, `/clear`, and `/exit` are also available. Commands are handled
-locally and are not sent to the model. Preferences use
+`/undo` lists this session's tracked changes, asks for confirmation, and rolls
+them back using the conflict-aware change journal; files changed later by the
+user are preserved and reported as conflicts. `/status`, `/clear`, and `/exit`
+are also available. Commands are handled locally and are not sent to the model. Preferences use
 `%APPDATA%/hashcode/config.json` on Windows and
 `$XDG_CONFIG_HOME/hashcode/config.json` (or `~/.config/hashcode/config.json`)
 on Linux and macOS. `NO_COLOR` disables color, and piped/non-TTY sessions use

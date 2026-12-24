@@ -414,6 +414,8 @@ def user_input(state: AgentState) -> AgentState:
             console.print(
                 f"Ready · mode: {state.agent_mode} · theme: {theme_manager.name}"
             )
+        elif command.name == "undo":
+            _undo_session_changes(state)
         elif command.name == "clear":
             console.clear()
         else:
@@ -2666,6 +2668,92 @@ def validate_changes(state: AgentState) -> AgentState:
         retry_count=state.retry_count,
     )
     return state
+
+
+def _print_undo_result(result: dict[str, Any]) -> None:
+    """Render a concise summary of a session undo attempt."""
+    restored = list(result.get("restored") or [])
+    deleted = list(result.get("deleted") or [])
+    skipped = list(result.get("skipped") or [])
+    conflicts = list(result.get("conflicts") or [])
+    errors = list(result.get("errors") or [])
+    counts = (
+        f"restored {len(restored)}, removed {len(deleted)}"
+        + (f", skipped {len(skipped)}" if skipped else "")
+    )
+    if result.get("success"):
+        console.print(f"Undo complete: {counts}.", style="success")
+        return
+    console.print(
+        f"Undo incomplete ({counts}); conflicting paths were preserved instead "
+        "of being overwritten.",
+        style="warning",
+    )
+    for conflict in conflicts[:10]:
+        console.print(
+            f"  conflict: {conflict.get('path')} ({conflict.get('reason')})",
+            style="warning",
+        )
+    for error in errors[:10]:
+        console.print(
+            f"  error: {error.get('path')} ({error.get('error')})",
+            style="error",
+        )
+
+
+def _undo_session_changes(state: AgentState) -> None:
+    """Confirm and roll back the session's tracked changes from ``/undo``."""
+    journal = state.change_journal
+    if not isinstance(journal, ChangeJournal) or not journal.changes:
+        console.print(
+            "Nothing to undo; no tracked changes remain in this session.",
+            style="muted",
+        )
+        return
+
+    changes = list(journal.changes)
+    console.print(
+        f"Tracked changes in this session ({len(changes)}):", style="muted"
+    )
+    for change in reversed(changes[-10:]):
+        console.print(f"  {change.action}  {change.path}", style="muted")
+    if len(changes) > 10:
+        console.print(f"  ... and {len(changes) - 10} more", style="muted")
+
+    try:
+        answer = (
+            prompt_input(
+                f"\nUndo {len(changes)} tracked change(s) from this session?  "
+                "yes / no: ",
+                kind="approval",
+            )
+            .strip()
+            .lower()
+        )
+    except EOFError:
+        answer = ""
+    if answer not in {"y", "yes"}:
+        console.print("Undo cancelled; no files were changed.", style="muted")
+        emit_event(
+            "rollback_cancelled",
+            source="slash_command",
+            tracked=len(changes),
+        )
+        return
+
+    result = journal.rollback()
+    state.change_summary = journal.summary()
+    emit_event(
+        "rollback",
+        source="slash_command",
+        success=bool(result.get("success")),
+        restored=list(result.get("restored") or []),
+        deleted=list(result.get("deleted") or []),
+        skipped=list(result.get("skipped") or []),
+        conflicts=list(result.get("conflicts") or []),
+        errors=list(result.get("errors") or []),
+    )
+    _print_undo_result(result)
 
 
 def rollback_changes(state: AgentState) -> AgentState:

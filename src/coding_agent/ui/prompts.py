@@ -92,6 +92,7 @@ COMMANDS = (
     "/activity",
     "/status",
     "/tools",
+    "/undo",
     "/clear",
     "/exit",
 )
@@ -103,6 +104,7 @@ _COMMAND_CATEGORIES = {
     "/activity": "Activity",
     "/status": "Session",
     "/tools": "Activity",
+    "/undo": "Session",
     "/clear": "Session",
     "/exit": "Session",
 }
@@ -734,6 +736,7 @@ def command_help() -> str:
         "/activity  show or hide observable tool activity\n"
         "/tools     alias for /activity\n"
         "/status    show the current session state\n"
+        "/undo      undo this session's tracked changes\n"
         "/clear     clear the terminal\n"
         "/exit      leave HashCode"
     )

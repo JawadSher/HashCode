@@ -1,6 +1,7 @@
 # HashCode Phase 2 Audit — Post-Implementation Opportunities
 
-**Status:** Proposal only; no Phase 2 tasks have been implemented.
+**Status:** In progress; P2-02 (session-scoped `/undo`) is implemented. The
+remaining P2-01 and P2-03 through P2-05 items are proposals.
 
 **Scope:** Verified gaps remaining after Phase 1 (TASK-01 through TASK-11)
 completed. This audit reuses the Ground Rules from
@@ -26,8 +27,8 @@ not trade correctness for token savings.
 - Conflict-aware rollback is implemented in `tools/change_tracker.py`,
   `graph/nodes.py:rollback_changes`, and session-level rollback APIs, but
   there is no CLI flag, slash command, or graph route exposing it.
-- The slash command set is `/help`, `/theme`, `/mode`, `/thinking`,
-  `/activity`, `/status`, `/tools`, `/clear`, `/exit`.
+- At audit time the slash command set was `/help`, `/theme`, `/mode`,
+  `/thinking`, `/activity`, `/status`, `/tools`, `/clear`, `/exit`.
 - **Impact:** Users cannot undo an approved agent change without manual file
   restoration; cross-process undo also depends on P2-01.
 - **Proposed direction:** Add a session-scoped `/undo` (or `/rollback`) slash
@@ -80,6 +81,16 @@ not trade correctness for token savings.
 | 4 | P2-04 Provider usage/token accounting | Medium | None |
 | 5 | P2-05 Layered project instruction loading | Low/Medium | None |
 
+## Implementation Status
+
+| Task | Status | Notes |
+| --- | --- | --- |
+| P2-01 Persistent session/checkpoint storage | Proposed | Awaiting storage/compatibility decision |
+| P2-02 User-facing `/undo` rollback command | Implemented | Session-scoped `/undo` with tracked-change preview, confirmation, conflict reporting, journal reuse, and `rollback`/`rollback_cancelled` events |
+| P2-03 Wire cancellation through CLI and graph invocation | Proposed | — |
+| P2-04 Provider usage/token accounting | Proposed | — |
+| P2-05 Layered project instruction loading | Proposed | — |
+
 ## Explicit Non-Goals for Phase 2 Kickoff
 
 - No new frameworks, workflow engines, or model providers.
@@ -88,9 +99,9 @@ not trade correctness for token savings.
   Git inspection gate, or typed deletion confirmations.
 - No storage/display of private chain-of-thought.
 
-## Recommended First Task
+## Next Task
 
-Start with **P2-02** for a session-only `/undo` command if a low-risk,
-user-visible improvement is preferred, or **P2-01** if cross-process
-persistence is the priority. P2-01 is the foundation for durable sessions,
-but needs a dependency/compatibility check before implementation.
+P2-02 is complete. The next recommended candidate is **P2-01** if durable
+cross-process sessions are the priority, or **P2-03** for bounded Ctrl+C
+cancellation during active runs. P2-01 needs a dependency/compatibility check;
+P2-03 can build on the existing `cancel_event` loop support.
