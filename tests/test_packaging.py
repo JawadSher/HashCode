@@ -116,6 +116,27 @@ class DistributionArtifactTests(unittest.TestCase):
                 self.dist_dir, expected_version="99.99.99"
             )
 
+    def test_distribution_validator_rejects_non_pep440_project_versions(
+        self,
+    ) -> None:
+        for invalid_version in ("v1.0.0", "", "1.0 beta", "1.0;calc"):
+            with self.subTest(version=invalid_version):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "pyproject.toml").write_text(
+                        f'[project]\nname = "hashcode-cli"\nversion = "{invalid_version}"\n',
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(ValueError):
+                        self.validator._project_version(root)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "hashcode-cli"\nversion = "1.0.0"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(self.validator._project_version(root), "1.0.0")
+
 
 @unittest.skipUnless(
     os.name == "nt" and UV,
@@ -239,9 +260,7 @@ class InstalledToolTests(unittest.TestCase):
         self.assertTrue(event_lines)
         self.assertTrue(
             all(
-                isinstance(event, dict)
-                and event.get("type")
-                and event.get("run_id")
+                isinstance(event, dict) and event.get("type") and event.get("run_id")
                 for event in event_lines
             )
         )
@@ -354,6 +373,16 @@ class InstalledToolTests(unittest.TestCase):
             version_result.stdout.strip(), f"hashcode {_project_version()}"
         )
 
+    def test_update_rejects_invalid_version_without_touching_install(self) -> None:
+        result = self._run([str(self.exe), "update", "1.0;whoami"], cwd=self.base)
+        self.assertEqual(result.returncode, 2, msg=result.stdout + result.stderr)
+        self.assertIn("Version must look like", result.stdout)
+        version_result = self._run([str(self.exe), "--version"], cwd=self.base)
+        self.assertEqual(version_result.returncode, 0)
+        self.assertEqual(
+            version_result.stdout.strip(), f"hashcode {_project_version()}"
+        )
+
     def test_z_uninstall_command_removes_tool_and_preserves_config(self) -> None:
         self.config_dir.mkdir(parents=True, exist_ok=True)
         config_file = self.config_dir / "config.env"
@@ -380,6 +409,40 @@ class InstalledToolTests(unittest.TestCase):
         self.assertEqual(listed.returncode, 0, msg=listed.stderr)
         self.assertNotIn("hashcode-cli", listed.stdout)
         self.assertEqual(config_file.read_text(encoding="utf-8"), sentinel)
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "unrelated user file")
+
+        # Reinstall into the same isolated tool environment and verify that
+        # --purge-config removes only HashCode-owned files.
+        reinstall = self._run(self.install_command, cwd=self.project)
+        self.assertEqual(
+            reinstall.returncode, 0, msg=reinstall.stdout + reinstall.stderr
+        )
+        self.assertTrue(self.exe.is_file(), self.exe)
+        for name in (
+            "config.json",
+            "history",
+            "sessions.sqlite3",
+            ".config.env.tmp123",
+        ):
+            (self.config_dir / name).write_text("owned", encoding="utf-8")
+        purge = self._run(
+            [str(self.exe), "uninstall", "--purge-config", "--yes"],
+            cwd=self.base,
+        )
+        self.assertEqual(purge.returncode, 0, msg=purge.stdout + purge.stderr)
+        self.assertIn("Uninstall scheduled", purge.stdout)
+        self.assertIn("HashCode-owned configuration files", purge.stdout)
+
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and self.exe.exists():
+            time.sleep(0.25)
+        self.assertFalse(self.exe.exists(), "Deferred purge uninstall did not run.")
+        listed = self._run([UV, "tool", "list"], cwd=self.base)
+        self.assertEqual(listed.returncode, 0, msg=listed.stderr)
+        self.assertNotIn("hashcode-cli", listed.stdout)
+        self.assertEqual(
+            sorted(path.name for path in self.config_dir.iterdir()), ["notes.txt"]
+        )
         self.assertEqual(unrelated.read_text(encoding="utf-8"), "unrelated user file")
 
 

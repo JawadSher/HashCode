@@ -59,10 +59,16 @@ def find_uv() -> str | None:
             candidates.append(found)
     home = Path.home()
     if os.name == "nt":
+        install_dir = os.environ.get("UV_INSTALL_DIR", "").strip()
+        if install_dir:
+            candidates.append(str(Path(install_dir).expanduser() / "uv.exe"))
         candidates.append(str(home / ".local" / "bin" / "uv.exe"))
         cargo_home = Path(os.environ.get("CARGO_HOME", home / ".cargo"))
         candidates.append(str(cargo_home / "bin" / "uv.exe"))
     else:
+        install_dir = os.environ.get("UV_INSTALL_DIR", "").strip()
+        if install_dir:
+            candidates.append(str(Path(install_dir).expanduser() / "uv"))
         candidates.append(str(home / ".local" / "bin" / "uv"))
         candidates.append(str(home / ".cargo" / "bin" / "uv"))
     for candidate in candidates:
@@ -121,35 +127,37 @@ def _run(
         return None
 
 
-def _schedule_deferred_update(
+def _uv_tool_listing(
     uv: str,
     *,
-    package: str,
-    target_version: str | None,
-    output: Callable[[str], None] | None = None,
-    popen: Callable[..., subprocess.Popen] | None = None,
-) -> bool:
-    """Replace the uv tool environment only after this process has exited.
-
-    Windows locks the executable and Python imports from the tool environment
-    while HashCode is still running. Replacing that environment in-process can
-    corrupt the running installation, so the uv invocation is detached and
-    waits for the current process first.
-    """
-    write = output or print
-    python = _base_python_executable()
-    upgrade = target_version is None
-    return _spawn_deferred_script(
-        powershell_command=lambda: _build_deferred_update_powershell(
-            uv, package=package, python=python, upgrade=upgrade
-        ),
-        posix_command=lambda: _build_deferred_update_posix(
-            uv, package=package, python=python, upgrade=upgrade
-        ),
-        failure_message="Could not schedule update",
-        output=write,
-        popen=popen,
+    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> tuple[bool, str | None]:
+    """Return (listing_succeeded, installed_hashcode_cli_version)."""
+    run = runner or _run
+    result = run(
+        [uv, "tool", "list", "--no-config"],
+        capture_output=True,
+        environment=_uv_environment(),
     )
+    if result is None or result.returncode != 0:
+        return False, None
+    for line in (result.stdout or "").splitlines():
+        match = re.match(r"^\s*hashcode-cli\s+v?([0-9][^\s(]*)", line)
+        if match:
+            return True, match.group(1).strip()
+    return True, None
+
+
+def _installed_tool_version(
+    uv: str,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> str | None:
+    """Return the installed hashcode-cli version reported by uv, if any."""
+    listing_ok, version = _uv_tool_listing(uv, runner=runner)
+    if not listing_ok:
+        return None
+    return version
 
 
 def update(
@@ -229,7 +237,25 @@ def update(
             "Your existing configuration was not changed."
         )
         return int(result.returncode) or 1
-    write("HashCode updated. Existing user configuration was preserved.")
+    installed_version = _installed_tool_version(uv, runner=run)
+    if installed_version is None:
+        write(
+            "Update could not verify the installed hashcode-cli version. "
+            "Your existing configuration was not changed. Run 'hashcode --version' "
+            "or rerun the installer."
+        )
+        return 1
+    if target_version is not None and installed_version != target_version:
+        write(
+            f"Update verification failed: installed version '{installed_version}' "
+            f"does not match requested version '{target_version}'. "
+            "Your existing configuration was not changed."
+        )
+        return 1
+    write(
+        f"HashCode updated to {installed_version}. "
+        "Existing user configuration was preserved."
+    )
     return 0
 
 
@@ -345,8 +371,10 @@ def _build_deferred_powershell(
         "Wait-Process -Id $targetPid -Timeout 60 -ErrorAction SilentlyContinue;",
         "$uninstallExit = 1;",
         "for ($attempt = 0; $attempt -lt 10; $attempt++) {",
-        f"& '{_powershell_quote(uv)}' tool uninstall {DISTRIBUTION_NAME};",
+        f"$uninstallOutput = @(& '{_powershell_quote(uv)}' tool uninstall {DISTRIBUTION_NAME} 2>&1);",
         "if ($LASTEXITCODE -eq 0) { $uninstallExit = 0; break; }",
+        "$uninstallText = [string]::Join(' ', @($uninstallOutput | ForEach-Object { [string]$_ }));",
+        "if ($uninstallText -match 'is not installed') { $uninstallExit = 0; break; }",
         "Start-Sleep -Milliseconds 500;",
         "};",
     ]
@@ -391,14 +419,21 @@ def _build_deferred_posix(
     pieces = [
         f"while kill -0 {pid} 2>/dev/null; do sleep 1; done;",
         "attempts=0;",
-        f"until {shell_quote(uv)} tool uninstall {DISTRIBUTION_NAME}; do "
-        'attempts=$((attempts+1)); [ "$attempts" -ge 5 ] && exit 1; '
-        "sleep 1; done;",
+        "uninstallExit=1;",
+        'while [ "$attempts" -lt 5 ]; do',
+        f"if out=$({shell_quote(uv)} tool uninstall {DISTRIBUTION_NAME} 2>&1); then "
+        "uninstallExit=0; break; fi;",
+        "if printf '%s' \"$out\" | grep -qi 'is not installed'; then "
+        "uninstallExit=0; break; fi;",
+        "attempts=$((attempts+1)); sleep 1;",
+        "done;",
+        'if [ "$uninstallExit" -ne 0 ]; then exit 1; fi;',
     ]
     if purge_config:
         directory = user_config_dir()
         for name in OWNED_CONFIG_FILES:
             pieces.append(f"rm -f -- {shell_quote(str(directory / name))};")
+        pieces.append(f"rm -f -- {shell_quote(str(directory))}/.config.env.*;")
         pieces.append(f"rmdir -- {shell_quote(str(directory))} 2>/dev/null || true;")
     return " ".join(pieces)
 
@@ -412,6 +447,7 @@ def _build_deferred_update_powershell(
     parent_pid: int | None = None,
 ) -> str:
     pid = os.getpid() if parent_pid is None else parent_pid
+    expected_version = package.split("==", 1)[1] if "==" in package else None
     parts = [
         f"$targetPid = {pid};",
         "Wait-Process -Id $targetPid -Timeout 60 -ErrorAction SilentlyContinue;",
@@ -425,7 +461,19 @@ def _build_deferred_update_powershell(
         "if ($LASTEXITCODE -eq 0) { $updateExit = 0; break; }",
         "Start-Sleep -Milliseconds 500;",
         "};",
+        "if ($updateExit -ne 0) { exit 1 };",
+        f"$listed = @(& '{_powershell_quote(uv)}' tool list --no-config 2>$null);",
+        "if ($LASTEXITCODE -ne 0) { exit 1 };",
+        '$listedText = [string]::Join("`n", @($listed | ForEach-Object { [string]$_ }));',
+        "$installedMatch = [regex]::Match($listedText, "
+        "'(?m)^\\s*hashcode-cli\\s+v?([^\\s(]+)');",
+        "if (-not $installedMatch.Success) { exit 1 };",
     ]
+    if expected_version:
+        parts.append(
+            "if ($installedMatch.Groups[1].Value -ne "
+            f"'{_powershell_quote(expected_version)}') {{ exit 1 }};"
+        )
     return " ".join(parts)
 
 
@@ -443,6 +491,14 @@ def _build_deferred_update_posix(
         return "'" + value.replace("'", "'\"'\"'") + "'"
 
     upgrade_flag = " --upgrade" if upgrade else ""
+    expected_version = package.split("==", 1)[1] if "==" in package else None
+    version_pattern = (
+        "^[[:space:]]*hashcode-cli[[:space:]]+v?"
+        + re.escape(expected_version)
+        + "([[:space:](]|$)"
+        if expected_version
+        else "^[[:space:]]*hashcode-cli[[:space:]]"
+    )
     pieces = [
         f"while kill -0 {pid} 2>/dev/null; do sleep 1; done;",
         "attempts=0;",
@@ -452,6 +508,9 @@ def _build_deferred_update_posix(
         f"{shell_quote(package)}; do "
         'attempts=$((attempts+1)); [ "$attempts" -ge 5 ] && exit 1; '
         "sleep 1; done;",
+        f"listed=$({shell_quote(uv)} tool list --no-config 2>/dev/null) || exit 1;",
+        "printf '%s\\n' \"$listed\" | grep -Eq "
+        f"{shell_quote(version_pattern)} || exit 1;",
     ]
     return " ".join(pieces)
 
@@ -614,15 +673,41 @@ def uninstall(
             write("User configuration was preserved.")
         return 0
 
-    result = run([uv, "tool", "uninstall", DISTRIBUTION_NAME])
+    result = run(
+        [uv, "tool", "uninstall", DISTRIBUTION_NAME],
+        capture_output=True,
+        environment=_uv_environment(),
+    )
     if result is None:
         return 1
     if result.returncode != 0:
+        combined = "\n".join(
+            part.strip() for part in (result.stdout or "", result.stderr or "") if part
+        )
+        if "not installed" in combined.lower():
+            write("HashCode tool was already uninstalled.")
+            if purge_config:
+                removed = purge_user_config()
+                write(f"Removed {len(removed)} HashCode-owned configuration file(s).")
+            else:
+                write("User configuration was preserved.")
+            return 0
+        if combined:
+            write(combined)
         write(
             f"Uninstall failed (uv exit code {result.returncode}). "
             "User configuration was preserved."
         )
         return int(result.returncode) or 1
+
+    listing_ok, remaining_version = _uv_tool_listing(uv, runner=run)
+    if not listing_ok or remaining_version is not None:
+        write(
+            "Uninstall could not verify that hashcode-cli was removed. "
+            "User configuration was preserved. Close all HashCode windows and "
+            "run 'uv tool uninstall hashcode-cli' manually if needed."
+        )
+        return 1
 
     if purge_config:
         removed = purge_user_config()

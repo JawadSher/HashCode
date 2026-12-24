@@ -54,6 +54,20 @@ class PackageMetadataTests(unittest.TestCase):
         self.assertEqual(project["name"], DISTRIBUTION_NAME)
         self.assertEqual(project["name"], "hashcode-cli")
         self.assertEqual(project["version"], FALLBACK_VERSION)
+        self.assertRegex(
+            project["version"],
+            r"^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$",
+        )
+        self.assertFalse(project["version"].lower().startswith("v"))
+        with (REPO_ROOT / "uv.lock").open("rb") as handle:
+            lock = tomllib.load(handle)
+        locked_hashcode = [
+            package
+            for package in lock["package"]
+            if package.get("name") == DISTRIBUTION_NAME
+        ]
+        self.assertEqual(len(locked_hashcode), 1)
+        self.assertEqual(locked_hashcode[0]["version"], project["version"])
         self.assertEqual(project["requires-python"], ">=3.14")
         self.assertEqual(project["license"], "MIT")
         self.assertEqual(project["license-files"], ["LICENSE"])
@@ -79,6 +93,23 @@ class PackageMetadataTests(unittest.TestCase):
         root_asset = REPO_ROOT / "assets" / "hashcode.svg"
         packaged_asset = REPO_ROOT / "src" / "coding_agent" / "assets" / "hashcode.svg"
         self.assertEqual(root_asset.read_bytes(), packaged_asset.read_bytes())
+
+    def test_find_uv_honors_user_install_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hashcode-find-uv-") as directory:
+            install_dir = Path(directory) / "custom-uv"
+            install_dir.mkdir()
+            uv_exe = install_dir / "uv.exe"
+            uv_exe.write_text("fake", encoding="ascii")
+            with (
+                patch.object(distribution.shutil, "which", return_value=None),
+                patch.dict(
+                    os.environ,
+                    {"UV_INSTALL_DIR": str(install_dir), "PATH": ""},
+                    clear=False,
+                ),
+            ):
+                found = distribution.find_uv()
+            self.assertEqual(Path(found).resolve(), uv_exe.resolve())
 
 
 class CliTests(unittest.TestCase):
@@ -438,9 +469,12 @@ class UpdateCommandTests(unittest.TestCase):
         calls: list[tuple[list[str], dict[str, object]]] = []
 
         def runner(command, **kwargs):
-            if list(command)[1:3] == ["tool", "dir"]:
+            command_list = list(command)
+            if command_list[1:3] == ["tool", "dir"]:
                 return _completed(1)
-            calls.append((list(command), kwargs))
+            if command_list[1:4] == ["tool", "list", "--no-config"]:
+                return _completed(0, stdout="hashcode-cli v1.0.0\n")
+            calls.append((command_list, kwargs))
             return _completed(0)
 
         captured_environment = {
@@ -494,9 +528,12 @@ class UpdateCommandTests(unittest.TestCase):
         calls: list[list[str]] = []
 
         def runner(command, **kwargs):
-            if list(command)[1:3] == ["tool", "dir"]:
+            command_list = list(command)
+            if command_list[1:3] == ["tool", "dir"]:
                 return _completed(1)
-            calls.append(list(command))
+            if command_list[1:4] == ["tool", "list", "--no-config"]:
+                return _completed(0, stdout="hashcode-cli v1.2.3\n")
+            calls.append(command_list)
             return _completed(0)
 
         output: list[str] = []
@@ -534,6 +571,53 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertIn(
             "existing configuration was not changed", "\n".join(output).lower()
         )
+
+    def test_update_verifies_installed_version_and_fails_safely(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner_with_listing(listing: str, returncode: int = 0):
+            def runner(command, **kwargs):
+                command_list = list(command)
+                if command_list[1:3] == ["tool", "dir"]:
+                    return _completed(1)
+                if command_list[1:4] == ["tool", "list", "--no-config"]:
+                    return _completed(returncode, stdout=listing)
+                calls.append(command_list)
+                return _completed(0)
+
+            return runner
+
+        output: list[str] = []
+        code = update(
+            output=output.append,
+            uv_path="uv",
+            runner=runner_with_listing(""),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("could not verify", "\n".join(output).lower())
+        self.assertIn(
+            "existing configuration was not changed", "\n".join(output).lower()
+        )
+
+        output = []
+        code = update(
+            "1.2.3",
+            output=output.append,
+            uv_path="uv",
+            runner=runner_with_listing("hashcode-cli v9.9.9\n"),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("does not match requested version", "\n".join(output))
+        self.assertIn("1.2.3", "\n".join(output))
+
+        output = []
+        code = update(
+            output=output.append,
+            uv_path="uv",
+            runner=runner_with_listing("", returncode=3),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("could not verify", "\n".join(output).lower())
 
     def test_update_inside_uv_tool_environment_is_deferred(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -607,6 +691,8 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertIn("'hashcode-cli==1.2.3'", windows)
         self.assertNotIn("--upgrade", windows)
         self.assertNotIn("http://", windows)
+        self.assertIn("tool list --no-config", windows)
+        self.assertIn("if ($installedMatch.Groups[1].Value -ne '1.2.3')", windows)
         posix = distribution._build_deferred_update_posix(
             "/usr/bin/uv",
             package="hashcode-cli",
@@ -617,6 +703,8 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertIn("kill -0 4321", posix)
         self.assertIn("--default-index 'https://pypi.org/simple'", posix)
         self.assertIn("--upgrade 'hashcode-cli'", posix)
+        self.assertIn("tool list --no-config", posix)
+        self.assertIn("grep -Eq", posix)
         self.assertNotIn("tool uninstall", posix)
 
     def test_deferred_update_scheduling_failure_is_reported(self) -> None:
@@ -724,6 +812,115 @@ class UninstallCommandTests(unittest.TestCase):
             self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep me")
             self.assertIn("Removed 4 HashCode-owned", "\n".join(output))
 
+    def test_uninstall_repeat_is_safe_and_purges_config_when_requested(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_dir = Path(directory) / "hashcode"
+            config_dir.mkdir()
+            config_file = config_dir / "config.env"
+            config_file.write_text("KEY=keep\n", encoding="utf-8")
+            unrelated = config_dir / "notes.txt"
+            unrelated.write_text("keep me", encoding="utf-8")
+            calls: list[list[str]] = []
+
+            def runner(command, **kwargs):
+                calls.append(list(command))
+                if list(command)[1:3] == ["tool", "dir"]:
+                    return _completed(0, stdout="C:/somewhere/else\n")
+                if list(command)[1:3] == ["tool", "uninstall"]:
+                    return _completed(
+                        2,
+                        stderr="error: `hashcode-cli` is not installed\n",
+                    )
+                raise AssertionError(f"unexpected command: {command}")
+
+            with patch.dict(
+                os.environ, {"HASHCODE_CONFIG_DIR": str(config_dir)}, clear=True
+            ):
+                output: list[str] = []
+                code = uninstall(
+                    yes=True,
+                    output=output.append,
+                    uv_path="uv",
+                    runner=runner,
+                )
+                self.assertEqual(code, 0)
+                self.assertIn("already uninstalled", "\n".join(output).lower())
+                self.assertEqual(config_file.read_text(encoding="utf-8"), "KEY=keep\n")
+
+                purge_output: list[str] = []
+                purge_code = uninstall(
+                    purge_config=True,
+                    yes=True,
+                    output=purge_output.append,
+                    uv_path="uv",
+                    runner=runner,
+                )
+            self.assertEqual(purge_code, 0)
+            self.assertFalse(config_file.exists())
+            self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep me")
+            self.assertIn("HashCode-owned", "\n".join(purge_output))
+            self.assertIn(["uv", "tool", "uninstall", "hashcode-cli"], calls)
+
+    def test_uninstall_preserves_config_when_removal_cannot_be_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_dir = Path(directory) / "hashcode"
+            config_dir.mkdir()
+            config_file = config_dir / "config.env"
+            config_file.write_text("KEY=keep\n", encoding="utf-8")
+
+            def runner(command, **kwargs):
+                if list(command)[1:3] == ["tool", "dir"]:
+                    return _completed(0, stdout="C:/somewhere/else\n")
+                if list(command)[1:3] == ["tool", "uninstall"]:
+                    return _completed(0)
+                if list(command)[1:4] == ["tool", "list", "--no-config"]:
+                    return _completed(0, stdout="hashcode-cli v1.0.0\n")
+                raise AssertionError(f"unexpected command: {command}")
+
+            output: list[str] = []
+            with patch.dict(
+                os.environ, {"HASHCODE_CONFIG_DIR": str(config_dir)}, clear=True
+            ):
+                code = uninstall(
+                    purge_config=True,
+                    yes=True,
+                    output=output.append,
+                    uv_path="uv",
+                    runner=runner,
+                )
+            self.assertEqual(code, 1)
+            self.assertTrue(config_file.is_file())
+            self.assertIn("could not verify", "\n".join(output).lower())
+            self.assertIn("preserved", "\n".join(output).lower())
+
+    def test_uninstall_preserves_config_when_tool_listing_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_file = Path(directory) / "config.env"
+            config_file.write_text("KEY=keep\n", encoding="utf-8")
+
+            def runner(command, **kwargs):
+                if list(command)[1:3] == ["tool", "dir"]:
+                    return _completed(0, stdout="C:/somewhere/else\n")
+                if list(command)[1:3] == ["tool", "uninstall"]:
+                    return _completed(0)
+                if list(command)[1:4] == ["tool", "list", "--no-config"]:
+                    return _completed(5, stderr="uv tool list failed")
+                raise AssertionError(f"unexpected command: {command}")
+
+            output: list[str] = []
+            with patch.dict(os.environ, {"HASHCODE_CONFIG_DIR": directory}, clear=True):
+                code = uninstall(
+                    purge_config=True,
+                    yes=True,
+                    output=output.append,
+                    uv_path="uv",
+                    runner=runner,
+                )
+            self.assertEqual(code, 1)
+            self.assertTrue(config_file.is_file())
+            self.assertIn("could not verify", "\n".join(output).lower())
+            self.assertIn("preserved", "\n".join(output).lower())
+
     def test_purge_user_config_removes_empty_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config_dir = Path(directory) / "hashcode"
@@ -810,15 +1007,20 @@ class UninstallCommandTests(unittest.TestCase):
                 )
         self.assertIn("$targetPid = 1234", preserve)
         self.assertIn("tool uninstall hashcode-cli", preserve)
+        self.assertIn("if ($uninstallText -match 'is not installed')", preserve)
         self.assertNotIn("Remove-Item", preserve)
         self.assertIn("if ($uninstallExit -eq 0)", purge)
         self.assertIn(str(config_dir / "config.env"), purge)
         self.assertIn("Remove-Item", purge)
         self.assertIn("while kill -0 1234", posix_preserve)
         self.assertIn("tool uninstall hashcode-cli", posix_preserve)
+        self.assertIn("if out=$(", posix_preserve)
+        self.assertNotIn("If out=", posix_preserve)
+        self.assertNotIn("If printf", posix_preserve)
         self.assertNotIn("rm -f", posix_preserve)
         self.assertIn("rm -f --", posix_purge)
         self.assertIn(str(config_dir / "config.env"), posix_purge)
+        self.assertIn(".config.env.*", posix_purge)
 
     def test_deferred_uninstall_schedules_detached_helper(self) -> None:
         spawned: list[tuple[list[str], dict[str, object]]] = []

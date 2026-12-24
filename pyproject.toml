@@ -1,6 +1,6 @@
 [project]
 name = "hashcode-cli"
-version = "v1.0.0"
+version = "1.0.0"
 description = "HashCode - a terminal-first AI coding agent powered by Python, LangGraph, Groq, and Tavily"
 readme = "README.md"
 license = "MIT"

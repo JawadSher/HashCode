@@ -8,11 +8,15 @@ Host this script over HTTPS at https://YOUR-DOMAIN.com/install.ps1 and run:
 
     irm https://YOUR-DOMAIN.com/install.ps1 | iex
 
-The script checks Windows architecture and Python 3.14+, installs uv from its
-official GitHub release if necessary (validating the published SHA-256
-checksum), installs the published hashcode-cli package into an isolated uv
-tool environment, adds the tool bin directory to the user PATH only when
-needed, verifies `hashcode --version` and `hashcode --help`, and prints usage.
+The script checks Windows architecture, reuses an existing uv or installs it
+from its official GitHub release (validating the published SHA-256 checksum),
+uses a compatible Python 3.14+ interpreter or installs a private uv-managed
+Python 3.14 without changing system Python or its PATH/registry, installs the
+published hashcode-cli package into an isolated uv tool environment, adds the
+normalized uv tool bin directory to the user and current-process PATH only
+when needed, verifies the installed version metadata and the real
+`hashcode --version`/`hashcode --help` commands from outside the repository,
+and prints usage.
 
 No administrator privileges are required. Existing user configuration under
 %APPDATA%\hashcode is never modified or deleted.
@@ -47,12 +51,47 @@ function Assert-IsWindows {
     }
 }
 
-function Get-NormalizedPathEntry {
+function Resolve-PathEntry {
     param([string]$Entry)
     if ($null -eq $Entry) {
         return ''
     }
-    return $Entry.Trim().Trim('"').TrimEnd('\', '/')
+    $text = $Entry.Trim()
+    if ([string]::IsNullOrWhiteSpace($text)) {
+        return ''
+    }
+    if ($text.Length -ge 2 -and $text.StartsWith('"') -and $text.EndsWith('"')) {
+        $text = $text.Substring(1, $text.Length - 2).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($text)) {
+        return ''
+    }
+    try {
+        $text = [Environment]::ExpandEnvironmentVariables($text)
+    } catch {
+        # Keep the raw value if it cannot be expanded.
+    }
+    $text = $text -replace '/', '\'
+    try {
+        $text = [System.IO.Path]::GetFullPath($text)
+    } catch {
+        # Keep the trimmed text for malformed legacy PATH entries.
+    }
+    if ($text.Length -gt 3) {
+        $text = $text.TrimEnd('\')
+    } elseif ($text.Length -eq 2 -and $text.EndsWith(':')) {
+        $text = $text + '\'
+    }
+    return $text
+}
+
+function Get-NormalizedPathEntry {
+    param([string]$Entry)
+    $resolved = Resolve-PathEntry -Entry $Entry
+    if ([string]::IsNullOrWhiteSpace($resolved)) {
+        return ''
+    }
+    return $resolved.ToUpperInvariant()
 }
 
 function Test-PathListContains {
@@ -64,11 +103,17 @@ function Test-PathListContains {
         return $false
     }
     $normalizedEntry = Get-NormalizedPathEntry -Entry $Entry
+    if ([string]::IsNullOrWhiteSpace($normalizedEntry)) {
+        return $false
+    }
+    if ([string]::IsNullOrEmpty($PathValue)) {
+        return $false
+    }
     foreach ($part in ($PathValue -split ';')) {
         if ([string]::IsNullOrWhiteSpace($part)) {
             continue
         }
-        if ((Get-NormalizedPathEntry -Entry $part) -ieq $normalizedEntry) {
+        if ((Get-NormalizedPathEntry -Entry $part) -eq $normalizedEntry) {
             return $true
         }
     }
@@ -93,6 +138,35 @@ function Merge-PathEntry {
         return $PathValue + $Entry
     }
     return $PathValue + ';' + $Entry
+}
+
+function Remove-PathListEntry {
+    param(
+        [string]$PathValue,
+        [string]$Entry
+    )
+    if ([string]::IsNullOrEmpty($PathValue) -or [string]::IsNullOrWhiteSpace($Entry)) {
+        return $PathValue
+    }
+    $normalizedEntry = Get-NormalizedPathEntry -Entry $Entry
+    $remaining = @()
+    foreach ($part in ($PathValue -split ';')) {
+        if ([string]::IsNullOrWhiteSpace($part)) {
+            continue
+        }
+        if ((Get-NormalizedPathEntry -Entry $part) -ne $normalizedEntry) {
+            $remaining += $part
+        }
+    }
+    return ($remaining -join ';')
+}
+
+function Get-UserProfileDirectory {
+    $userProfile = $env:USERPROFILE
+    if ([string]::IsNullOrWhiteSpace($userProfile)) {
+        $userProfile = [Environment]::GetFolderPath('UserProfile')
+    }
+    return $userProfile
 }
 
 function Get-WindowsArchitecture {
@@ -203,6 +277,62 @@ function Find-CompatiblePython {
     return $null
 }
 
+function Find-UvCompatiblePython {
+    param(
+        [string]$UvPath,
+        [string]$Request = '3.14'
+    )
+    if ([string]::IsNullOrWhiteSpace($UvPath)) {
+        return $null
+    }
+    $pushed = $false
+    try {
+        try {
+            Push-Location ([System.IO.Path]::GetTempPath())
+            $pushed = $true
+            $output = Invoke-CleanUvCommand -UvPath $UvPath -Arguments @(
+                '--no-config', 'python', 'find', '--no-project',
+                '--no-python-downloads', $Request
+            ) -Capture
+        } finally {
+            if ($pushed) {
+                Pop-Location
+            }
+        }
+        if ($script:LastCommandExitCode -ne 0 -or $null -eq $output) {
+            return $null
+        }
+        foreach ($line in @($output | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ -and $_ -notmatch '^(warning|error):' })) {
+            $candidate = Test-PythonExecutable -Executable $line
+            if ($candidate) {
+                return $candidate
+            }
+        }
+    } catch {
+        return $null
+    }
+    return $null
+}
+
+function Install-ManagedPython {
+    param(
+        [string]$UvPath,
+        [string]$Request = '3.14'
+    )
+    Write-Host "No compatible Python $Request was found. Installing a private uv-managed Python $Request..."
+    Invoke-CleanUvCommand -UvPath $UvPath -Arguments @(
+        '--no-config', 'python', 'install', $Request, '--no-registry', '--no-bin'
+    )
+    if ($script:LastCommandExitCode -ne 0) {
+        throw "Python $Request installation failed (uv exit code $($script:LastCommandExitCode)). Check network/proxy access and rerun the installer, or install Python $Request from https://www.python.org/downloads/windows/ and retry."
+    }
+    $pythonPath = Find-UvCompatiblePython -UvPath $UvPath -Request $Request
+    if ([string]::IsNullOrWhiteSpace($pythonPath)) {
+        throw "uv installed Python $Request but no compatible interpreter could be located."
+    }
+    return $pythonPath
+}
+
 function Invoke-CleanUvCommand {
     param(
         [string]$UvPath,
@@ -254,23 +384,42 @@ function Find-UvCommand {
     if ($null -ne $command -and $command.Source) {
         return $command.Source
     }
-    $userProfile = $env:USERPROFILE
-    if ([string]::IsNullOrWhiteSpace($userProfile)) {
-        $userProfile = [Environment]::GetFolderPath('UserProfile')
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:UV_INSTALL_DIR)) {
+        $candidates += Join-Path $env:UV_INSTALL_DIR 'uv.exe'
     }
+    if (-not [string]::IsNullOrWhiteSpace($env:XDG_BIN_HOME)) {
+        $candidates += Join-Path $env:XDG_BIN_HOME 'uv.exe'
+    }
+    $userProfile = Get-UserProfileDirectory
     if (-not [string]::IsNullOrWhiteSpace($userProfile)) {
-        $localUv = Join-Path (Join-Path $userProfile '.local\bin') 'uv.exe'
-        if (Test-Path -LiteralPath $localUv -PathType Leaf) {
-            return $localUv
-        }
+        $candidates += Join-Path (Join-Path $userProfile '.local\bin') 'uv.exe'
     }
     if (-not [string]::IsNullOrWhiteSpace($env:CARGO_HOME)) {
-        $cargoUv = Join-Path (Join-Path $env:CARGO_HOME 'bin') 'uv.exe'
-        if (Test-Path -LiteralPath $cargoUv -PathType Leaf) {
-            return $cargoUv
+        $candidates += Join-Path (Join-Path $env:CARGO_HOME 'bin') 'uv.exe'
+    }
+    foreach ($candidate in $candidates) {
+        $resolved = Resolve-PathEntry -Entry $candidate
+        if (-not [string]::IsNullOrWhiteSpace($resolved) -and (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+            return $resolved
         }
     }
     return $null
+}
+
+function Get-NormalizedHashCodeVersion {
+    param([string]$VersionText)
+    if ([string]::IsNullOrWhiteSpace($VersionText)) {
+        return ''
+    }
+    $normalized = $VersionText.Trim()
+    if ($normalized.StartsWith('v') -or $normalized.StartsWith('V')) {
+        $normalized = $normalized.Substring(1)
+    }
+    if ($normalized -notmatch '^[0-9][0-9A-Za-z.+-]{0,63}$') {
+        throw "Invalid HashCode version '$VersionText'."
+    }
+    return $normalized
 }
 
 function Convert-WebResponseText {
@@ -318,6 +467,45 @@ function Assert-FileSha256 {
     }
 }
 
+function Assert-UvArchive {
+    param([string]$ArchivePath)
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    } catch {
+        # Windows PowerShell 5.1 may already have the assembly loaded.
+    }
+    try {
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    } catch {
+        throw "Downloaded uv archive is not a valid ZIP file: $($_.Exception.Message)"
+    }
+    try {
+        $entries = @($archive.Entries)
+        if ($entries.Count -eq 0) {
+            throw 'Downloaded uv archive is empty.'
+        }
+        $hasUv = $false
+        foreach ($entry in $entries) {
+            $name = [string]$entry.FullName
+            if ([string]::IsNullOrWhiteSpace($name)) {
+                continue
+            }
+            $normalized = $name -replace '/', '\'
+            if ([System.IO.Path]::IsPathRooted($normalized) -or $normalized -match '(^|\\)\.\.(\\|$)') {
+                throw 'Downloaded uv archive contains an unsafe entry path.'
+            }
+            if ([System.IO.Path]::GetFileName($normalized) -ieq 'uv.exe') {
+                $hasUv = $true
+            }
+        }
+        if (-not $hasUv) {
+            throw 'Downloaded uv archive does not contain uv.exe.'
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
+
 function Install-Uv {
     param(
         [string]$Architecture,
@@ -332,6 +520,7 @@ function Install-Uv {
     $checksumUrl = "$assetUrl.sha256"
     $tempDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("hashcode-uv-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tempDirectory -Force | Out-Null
+    $temporaryTargets = @()
     try {
         $archivePath = Join-Path $tempDirectory $assetName
         Write-Host "Downloading uv $RequestedUvVersion from official GitHub releases..."
@@ -339,6 +528,7 @@ function Install-Uv {
         $checksumResponse = Invoke-WebRequest -Uri $checksumUrl -UseBasicParsing
         $expectedChecksum = Convert-WebResponseText -Content $checksumResponse.Content
         Assert-FileSha256 -FilePath $archivePath -ExpectedSha256 $expectedChecksum
+        Assert-UvArchive -ArchivePath $archivePath
 
         $extractDirectory = Join-Path $tempDirectory 'extract'
         Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDirectory -Force
@@ -347,27 +537,75 @@ function Install-Uv {
         if ($null -eq $uvBinary) {
             throw 'uv.exe was not found in the verified uv archive.'
         }
-        $userProfile = $env:USERPROFILE
-        if ([string]::IsNullOrWhiteSpace($userProfile)) {
-            $userProfile = [Environment]::GetFolderPath('UserProfile')
-        }
         $installDirectory = if (-not [string]::IsNullOrWhiteSpace($env:UV_INSTALL_DIR)) {
             $env:UV_INSTALL_DIR
         } else {
-            Join-Path $userProfile '.local\bin'
+            Join-Path (Get-UserProfileDirectory) '.local\bin'
         }
+        $installDirectory = Resolve-PathEntry -Entry $installDirectory
         New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
         $targetUv = Join-Path $installDirectory 'uv.exe'
-        Copy-Item -LiteralPath $uvBinary.FullName -Destination $targetUv -Force
+        $stagedUv = Join-Path $installDirectory ('.uv-' + [Guid]::NewGuid().ToString('N') + '.exe')
+        $temporaryTargets += $stagedUv
+        Copy-Item -LiteralPath $uvBinary.FullName -Destination $stagedUv -Force
+        $versionOutput = Invoke-CleanUvCommand -UvPath $stagedUv -Arguments @('--version') -Capture
+        if ($script:LastCommandExitCode -ne 0) {
+            throw "Downloaded uv could not be executed (uv --version exit code $($script:LastCommandExitCode))."
+        }
+        $versionText = (@(
+            $versionOutput |
+                ForEach-Object { $_.ToString().Trim() } |
+                Where-Object { $_ -and $_ -notmatch '^(warning|error):' }
+        ) -join ' ').Trim()
+        $versionMatch = [regex]::Match($versionText, '^uv\s+(\S+)')
+        if (-not $versionMatch.Success) {
+            throw "Downloaded uv returned unexpected --version output: '$versionText'."
+        }
+        $installedUvVersion = $versionMatch.Groups[1].Value
+        if ($installedUvVersion -ine $RequestedUvVersion) {
+            throw "Downloaded uv version '$installedUvVersion' does not match requested version '$RequestedUvVersion'."
+        }
         $uvxBinary = Get-ChildItem -LiteralPath $extractDirectory -Filter 'uvx.exe' -Recurse -File |
             Select-Object -First 1
+        $stagedUvx = $null
+        $targetUvx = $null
         if ($null -ne $uvxBinary) {
-            Copy-Item -LiteralPath $uvxBinary.FullName -Destination (Join-Path $installDirectory 'uvx.exe') -Force
+            $targetUvx = Join-Path $installDirectory 'uvx.exe'
+            $stagedUvx = Join-Path $installDirectory ('.uvx-' + [Guid]::NewGuid().ToString('N') + '.exe')
+            $temporaryTargets += $stagedUvx
+            Copy-Item -LiteralPath $uvxBinary.FullName -Destination $stagedUvx -Force
+        }
+        Move-Item -LiteralPath $stagedUv -Destination $targetUv -Force
+        if ($null -ne $stagedUvx) {
+            Move-Item -LiteralPath $stagedUvx -Destination $targetUvx -Force
         }
         return $targetUv
     } finally {
+        foreach ($temporaryTarget in $temporaryTargets) {
+            Remove-Item -LiteralPath $temporaryTarget -Force -ErrorAction SilentlyContinue
+        }
         Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+function Get-InstalledHashCodeVersion {
+    param([string]$UvPath)
+    if ([string]::IsNullOrWhiteSpace($UvPath)) {
+        throw 'uv path is required to inspect the installed HashCode version.'
+    }
+    $output = Invoke-CleanUvCommand -UvPath $UvPath -Arguments @(
+        '--no-config', 'tool', 'list'
+    ) -Capture
+    if ($script:LastCommandExitCode -ne 0 -or $null -eq $output) {
+        return ''
+    }
+    foreach ($line in @($output | ForEach-Object { $_.ToString() })) {
+        $match = [regex]::Match($line, '^\s*hashcode-cli\s+v?([0-9][^\s(]*)')
+        if ($match.Success) {
+            return $match.Groups[1].Value.Trim()
+        }
+    }
+    return ''
 }
 
 function Install-HashCodeTool {
@@ -377,14 +615,8 @@ function Install-HashCodeTool {
         [string]$RequestedVersion
     )
     $package = $script:HashCodePackageName
-    if (-not [string]::IsNullOrWhiteSpace($RequestedVersion)) {
-        $normalized = $RequestedVersion.Trim()
-        if ($normalized.StartsWith('v') -or $normalized.StartsWith('V')) {
-            $normalized = $normalized.Substring(1)
-        }
-        if ($normalized -notmatch '^[0-9][0-9A-Za-z.+-]{0,63}$') {
-            throw "Invalid HashCode version '$RequestedVersion'."
-        }
+    $normalized = Get-NormalizedHashCodeVersion -VersionText $RequestedVersion
+    if (-not [string]::IsNullOrWhiteSpace($normalized)) {
         $package = "$($script:HashCodePackageName)==$normalized"
     }
     $uvArguments = @(
@@ -401,34 +633,103 @@ function Install-HashCodeTool {
     Write-Host "Installing HashCode from the official PyPI index..."
     Invoke-CleanUvCommand -UvPath $UvPath -Arguments $uvArguments
     if ($script:LastCommandExitCode -ne 0) {
-        throw "HashCode installation failed (uv exit code $($script:LastCommandExitCode))."
+        throw "HashCode installation failed (uv exit code $($script:LastCommandExitCode)). Check your network connection, the requested version ($RequestedVersion), and the official PyPI package hashcode-cli."
+    }
+    $installedVersion = Get-InstalledHashCodeVersion -UvPath $UvPath
+    if ([string]::IsNullOrWhiteSpace($installedVersion)) {
+        throw 'HashCode installation completed but the installed hashcode-cli version could not be verified with uv.'
+    }
+    if (
+        -not [string]::IsNullOrWhiteSpace($normalized) -and
+        $installedVersion -ine $normalized
+    ) {
+        throw "Installed hashcode-cli version '$installedVersion' does not match requested version '$normalized'."
     }
     return $package
 }
 
 function Get-UvToolBinDirectory {
     param([string]$UvPath)
+    $reported = $null
     try {
-        $output = Invoke-CleanUvCommand -UvPath $UvPath -Arguments @('tool', 'dir', '--bin') -Capture
+        $output = Invoke-CleanUvCommand -UvPath $UvPath -Arguments @(
+            '--no-config', 'tool', 'dir', '--bin'
+        ) -Capture
         if ($script:LastCommandExitCode -eq 0 -and $null -ne $output) {
-            $line = @($output | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ }) |
-                Select-Object -First 1
+            $line = @(
+                $output |
+                    ForEach-Object { $_.ToString().Trim() } |
+                    Where-Object { $_ -and $_ -notmatch '^(warning|error):' }
+            ) | Select-Object -First 1
             if ($line) {
-                return [System.IO.Path]::GetFullPath($line)
+                $reported = Resolve-PathEntry -Entry $line
             }
         }
     } catch {
-        # Fall through to uv's default user tool bin location.
+        # Fall through to uv's environment/configuration defaults.
     }
-    $userProfile = $env:USERPROFILE
-    if ([string]::IsNullOrWhiteSpace($userProfile)) {
-        $userProfile = [Environment]::GetFolderPath('UserProfile')
+
+    $configured = $null
+    if (-not [string]::IsNullOrWhiteSpace($env:UV_TOOL_BIN_DIR)) {
+        $configured = Resolve-PathEntry -Entry $env:UV_TOOL_BIN_DIR
     }
-    return [System.IO.Path]::GetFullPath((Join-Path $userProfile '.local\bin'))
+    if (-not [string]::IsNullOrWhiteSpace($reported)) {
+        if (
+            -not [string]::IsNullOrWhiteSpace($configured) -and
+            (Get-NormalizedPathEntry -Entry $reported) -ne (Get-NormalizedPathEntry -Entry $configured)
+        ) {
+            throw "uv reported tool bin directory '$reported' but UV_TOOL_BIN_DIR is '$configured'."
+        }
+        return $reported
+    }
+    if (-not [string]::IsNullOrWhiteSpace($configured)) {
+        return $configured
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:XDG_DATA_HOME)) {
+        $xdgCandidate = Join-Path $env:XDG_DATA_HOME '..\bin'
+        return Resolve-PathEntry -Entry $xdgCandidate
+    }
+    return Resolve-PathEntry -Entry (Join-Path (Get-UserProfileDirectory) '.local\bin')
+}
+
+function Send-EnvironmentChangeBroadcast {
+    try {
+        if (-not ('HashCodeInstaller.NativeMethods' -as [type])) {
+            Add-Type -Namespace HashCodeInstaller -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(
+    System.IntPtr hWnd,
+    uint Msg,
+    System.UIntPtr wParam,
+    string lParam,
+    uint fuFlags,
+    uint uTimeout,
+    out System.UIntPtr lpdwResult
+);
+'@
+        }
+        $result = [System.UIntPtr]::Zero
+        [HashCodeInstaller.NativeMethods]::SendMessageTimeout(
+            [IntPtr]0xffff,
+            0x001A,
+            [System.UIntPtr]::Zero,
+            'Environment',
+            0x0002,
+            5000,
+            [ref]$result
+        ) | Out-Null
+    } catch {
+        # Best-effort: new processes still receive the persistent registry PATH.
+    }
 }
 
 function Get-UserRegistryPathEntry {
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+    $key = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+    } catch {
+        $key = $null
+    }
     if ($null -eq $key) {
         return [pscustomobject]@{
             RawPath = ''
@@ -439,15 +740,20 @@ function Get-UserRegistryPathEntry {
         $rawPath = ''
         $valueKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
         try {
-            $rawPath = [string]$key.GetValue(
+            $rawValue = $key.GetValue(
                 'Path',
-                '',
+                $null,
                 [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
             )
-            $valueKind = $key.GetValueKind('Path')
+            if ($null -ne $rawValue) {
+                $rawPath = [string]$rawValue
+                $valueKind = $key.GetValueKind('Path')
+            }
         } catch [System.IO.IOException] {
             $rawPath = ''
         } catch [System.ArgumentException] {
+            $rawPath = ''
+        } catch [System.InvalidOperationException] {
             $rawPath = ''
         }
         return [pscustomobject]@{
@@ -468,33 +774,99 @@ function Set-UserRegistryPathEntry {
     if ($null -eq $key) {
         $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     }
+    if ($null -eq $key) {
+        throw 'Could not open the current-user Environment registry key.'
+    }
     try {
         $key.SetValue('Path', $Value, $ValueKind)
     } finally {
         $key.Close()
     }
+    Send-EnvironmentChangeBroadcast
 }
 
 function Add-UserPathEntry {
     param([string]$Directory)
+    if ([string]::IsNullOrWhiteSpace($Directory)) {
+        throw 'PATH entry cannot be empty.'
+    }
+    $resolvedDirectory = Resolve-PathEntry -Entry $Directory
+    if ([string]::IsNullOrWhiteSpace($resolvedDirectory)) {
+        throw 'PATH entry cannot be empty.'
+    }
     $changed = $false
     $processPath = [Environment]::GetEnvironmentVariable('Path', 'Process')
-    if (-not (Test-PathListContains -PathValue $processPath -Entry $Directory)) {
+    if (-not (Test-PathListContains -PathValue $processPath -Entry $resolvedDirectory)) {
         [Environment]::SetEnvironmentVariable(
             'Path',
-            (Merge-PathEntry -PathValue $processPath -Entry $Directory),
+            (Merge-PathEntry -PathValue $processPath -Entry $resolvedDirectory),
             'Process'
         )
         $changed = $true
     }
 
     $current = Get-UserRegistryPathEntry
-    if (-not (Test-PathListContains -PathValue $current.RawPath -Entry $Directory)) {
-        $newUserPath = Merge-PathEntry -PathValue $current.RawPath -Entry $Directory
+    if (-not (Test-PathListContains -PathValue $current.RawPath -Entry $resolvedDirectory)) {
+        $newUserPath = Merge-PathEntry -PathValue $current.RawPath -Entry $resolvedDirectory
         Set-UserRegistryPathEntry -Value $newUserPath -ValueKind $current.ValueKind
         $changed = $true
     }
     return $changed
+}
+
+function Invoke-InstalledHashCodeCheck {
+    param([string]$ExecutablePath)
+    $verificationDirectory = Join-Path ([System.IO.Path]::GetTempPath()) (
+        'hashcode-verify-' + [Guid]::NewGuid().ToString('N')
+    )
+    New-Item -ItemType Directory -Path $verificationDirectory -Force | Out-Null
+    $savedEnvironment = @{}
+    $clearedNames = @(
+        'PYTHONPATH',
+        'PYTHONHOME',
+        'PYTHONSTARTUP',
+        'VIRTUAL_ENV',
+        'PYTHONNOUSERSITE'
+    )
+    foreach ($name in $clearedNames) {
+        $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+    }
+    [Environment]::SetEnvironmentVariable('PYTHONNOUSERSITE', '1', 'Process')
+    $previousErrorActionPreference = $ErrorActionPreference
+    $pushed = $false
+    try {
+        try {
+            Push-Location $verificationDirectory
+            $pushed = $true
+            $ErrorActionPreference = 'Continue'
+            $versionOutput = @(& $ExecutablePath --version 2>&1)
+            $versionExit = $LASTEXITCODE
+            if ($versionExit -ne 0) {
+                throw "Installed HashCode failed --version verification (exit code $versionExit)."
+            }
+            $helpOutput = @(& $ExecutablePath --help 2>&1)
+            $helpExit = $LASTEXITCODE
+            if ($helpExit -ne 0) {
+                throw "Installed HashCode failed --help verification (exit code $helpExit)."
+            }
+        } finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+            if ($pushed) {
+                Pop-Location
+            }
+        }
+    } finally {
+        foreach ($name in $clearedNames) {
+            $savedValue = $savedEnvironment[$name]
+            [Environment]::SetEnvironmentVariable($name, $savedValue, 'Process')
+        }
+        Remove-Item -LiteralPath $verificationDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    return [pscustomobject]@{
+        VersionOutput = @($versionOutput)
+        HelpOutput = @($helpOutput)
+    }
 }
 
 function Invoke-HashCodeInstall {
@@ -512,27 +884,56 @@ function Invoke-HashCodeInstall {
             throw "Unsupported Windows architecture. HashCode supports x64 and ARM64 only."
         }
 
-        $pythonPath = Find-CompatiblePython
-        if ([string]::IsNullOrWhiteSpace($pythonPath)) {
-            throw 'Python 3.14 or newer was not found. Install Python 3.14 for Windows from https://www.python.org/downloads/windows/ (check "Add python.exe to PATH") and run the installer again.'
-        }
-
         $uvPath = Find-UvCommand
         if ([string]::IsNullOrWhiteSpace($uvPath)) {
             $uvPath = Install-Uv -Architecture $architecture -RequestedUvVersion $RequestedUvVersion
         } else {
             Write-Host "Using existing uv at $uvPath"
-        }
-        try {
-            Invoke-CleanUvCommand -UvPath $uvPath -Arguments @('--version')
-            if ($script:LastCommandExitCode -ne 0) {
-                throw "uv at '$uvPath' could not be executed."
+            try {
+                $existingUvOutput = Invoke-CleanUvCommand -UvPath $uvPath -Arguments @('--version') -Capture
+                if ($script:LastCommandExitCode -ne 0) {
+                    throw "uv --version exited with code $($script:LastCommandExitCode)."
+                }
+                $existingUvText = (@(
+                    $existingUvOutput |
+                        ForEach-Object { $_.ToString().Trim() } |
+                        Where-Object { $_ -and $_ -notmatch '^(warning|error):' }
+                ) -join ' ').Trim()
+                if ($existingUvText -notmatch '^uv\s+\S+') {
+                    throw "uv --version returned unexpected output: '$existingUvText'."
+                }
+            } catch {
+                throw "Existing uv at '$uvPath' could not be executed or verified: $($_.Exception.Message)"
             }
-        } catch {
-            throw "uv at '$uvPath' could not be executed: $($_.Exception.Message)"
         }
 
+        $pythonPath = Find-CompatiblePython
+        if ([string]::IsNullOrWhiteSpace($pythonPath)) {
+            $pythonPath = Find-UvCompatiblePython -UvPath $uvPath -Request '3.14'
+        }
+        if ([string]::IsNullOrWhiteSpace($pythonPath)) {
+            $pythonPath = Install-ManagedPython -UvPath $uvPath -Request '3.14'
+        }
+        $verifiedPython = Test-PythonExecutable -Executable $pythonPath
+        if ([string]::IsNullOrWhiteSpace($verifiedPython)) {
+            throw "Selected Python '$pythonPath' is not a compatible Python 3.14+ interpreter."
+        }
+        $pythonPath = $verifiedPython
+        Write-Host "Using compatible Python at $pythonPath"
+
         Install-HashCodeTool -UvPath $uvPath -PythonPath $pythonPath -RequestedVersion $RequestedVersion | Out-Null
+        $installedVersion = Get-InstalledHashCodeVersion -UvPath $uvPath
+        if ([string]::IsNullOrWhiteSpace($installedVersion)) {
+            throw 'HashCode installation completed but the installed hashcode-cli version could not be verified.'
+        }
+        $requestedVersionNormalized = Get-NormalizedHashCodeVersion -VersionText $RequestedVersion
+        if (
+            -not [string]::IsNullOrWhiteSpace($requestedVersionNormalized) -and
+            $installedVersion -ine $requestedVersionNormalized
+        ) {
+            throw "Installed HashCode version '$installedVersion' does not match requested version '$requestedVersionNormalized'."
+        }
+
         $binDirectory = Get-UvToolBinDirectory -UvPath $uvPath
         if ([string]::IsNullOrWhiteSpace($binDirectory)) {
             throw 'Could not determine the uv tool executable directory.'
@@ -541,9 +942,9 @@ function Invoke-HashCodeInstall {
             $pathChanged = Add-UserPathEntry -Directory $binDirectory
             $env:Path = Merge-PathEntry -PathValue $env:Path -Entry $binDirectory
             if ($pathChanged) {
-                Write-Host "Added $binDirectory to the user PATH. Open a new terminal to use it from other windows."
+                Write-Host "Added $binDirectory to the user PATH and current process. Open a new terminal to refresh other windows."
             } else {
-                Write-Host "Tool directory is already on PATH: $binDirectory"
+                Write-Host "Tool directory is already on user and current-process PATH: $binDirectory"
             }
         }
 
@@ -551,32 +952,19 @@ function Invoke-HashCodeInstall {
         if (-not (Test-Path -LiteralPath $hashcodeExe -PathType Leaf)) {
             throw "HashCode executable was not found at $hashcodeExe after installation."
         }
-        Push-Location $env:TEMP
-        try {
-            $previousErrorActionPreference = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            try {
-                $versionOutput = @(& $hashcodeExe --version 2>&1)
-                $versionExit = $LASTEXITCODE
-                if ($versionExit -ne 0) {
-                    throw "Installed HashCode failed --version verification (exit code $versionExit)."
-                }
-                $helpOutput = @(& $hashcodeExe --help 2>&1)
-                $helpExit = $LASTEXITCODE
-                if ($helpExit -ne 0) {
-                    throw "Installed HashCode failed --help verification (exit code $helpExit)."
-                }
-            } finally {
-                $ErrorActionPreference = $previousErrorActionPreference
-            }
-        } finally {
-            Pop-Location
-        }
+        $verification = Invoke-InstalledHashCodeCheck -ExecutablePath $hashcodeExe
+        $versionOutput = @($verification.VersionOutput)
+        $helpOutput = @($verification.HelpOutput)
 
         $verifiedLines = @($versionOutput | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ })
         $verifiedVersion = $verifiedLines | Select-Object -First 1
-        if ([string]::IsNullOrWhiteSpace($verifiedVersion) -or $verifiedVersion -notmatch '^hashcode\s+\S+') {
+        $versionMatch = [regex]::Match([string]$verifiedVersion, '^hashcode\s+(\S+)$')
+        if (-not $versionMatch.Success) {
             throw "Installed HashCode returned an unexpected version string: '$verifiedVersion'."
+        }
+        $reportedVersion = $versionMatch.Groups[1].Value
+        if ($reportedVersion -ine $installedVersion) {
+            throw "Installed HashCode reported version '$reportedVersion' but package metadata reports '$installedVersion'."
         }
         $helpText = [string]::Join("`n", @($helpOutput | ForEach-Object { $_.ToString() }))
         foreach ($expectedCommand in @('setup', 'update', 'uninstall')) {

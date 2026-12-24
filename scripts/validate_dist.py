@@ -2,13 +2,14 @@
 
 Used by release automation and runnable locally after ``uv build``:
 
-    python scripts/validate_dist.py dist [--expected-version 0.1.0]
+    python scripts/validate_dist.py dist [--expected-version 1.0.0]
 """
 
 from __future__ import annotations
 
 import argparse
 import configparser
+import re
 import tarfile
 import tomllib
 import zipfile
@@ -49,9 +50,18 @@ REQUIRED_SDIST_FILES = {
 }
 
 
+_PEP440_RE = re.compile(r"^[0-9]+(\.[0-9]+)*([.-][0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
+
+
 def _project_version(root: Path) -> str:
     with (root / "pyproject.toml").open("rb") as handle:
-        return str(tomllib.load(handle)["project"]["version"])
+        version = str(tomllib.load(handle)["project"]["version"])
+    if version[:1].lower() == "v" or not _PEP440_RE.fullmatch(version):
+        raise ValueError(
+            f"pyproject.toml version {version!r} must be a standard PEP 440 version "
+            "without a leading 'v' (for example 1.0.0)."
+        )
+    return version
 
 
 def _single(paths: list[Path], kind: str) -> Path:

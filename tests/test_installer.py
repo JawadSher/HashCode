@@ -112,6 +112,46 @@ def _values(result: subprocess.CompletedProcess[str]) -> dict[str, str]:
     return values
 
 
+def _fake_hashcode_exe_ps(
+    exe_path: Path,
+    *,
+    version: str = "1.0.0",
+    reject_pythonpath: bool = True,
+) -> str:
+    pythonpath_guard = (
+        '        if (Environment.GetEnvironmentVariable("PYTHONPATH") != null) {\n'
+        '            Console.Error.WriteLine("PYTHONPATH_LEAKED");\n'
+        "            return 9;\n"
+        "        }\n"
+        if reject_pythonpath
+        else ""
+    )
+    return (
+        "$source = @'\n"
+        "using System;\n"
+        "public class Program {\n"
+        "    public static int Main(string[] args) {\n"
+        + pythonpath_guard
+        + '        if (args.Length == 1 && args[0] == "--version") {\n'
+        f'            Console.WriteLine("hashcode {version}");\n'
+        "            return 0;\n"
+        "        }\n"
+        '        if (args.Length == 1 && args[0] == "--help") {\n'
+        '            Console.WriteLine("usage: hashcode [--version] <command>");\n'
+        '            Console.WriteLine("  setup      configure API keys");\n'
+        '            Console.WriteLine("  update     update HashCode");\n'
+        '            Console.WriteLine("  uninstall  remove HashCode");\n'
+        "            return 0;\n"
+        "        }\n"
+        "        return 2;\n"
+        "    }\n"
+        "}\n"
+        "'@\n"
+        f"Add-Type -TypeDefinition $source -OutputAssembly '{_ps_quote(exe_path)}' "
+        "-OutputType ConsoleApplication\n"
+    )
+
+
 @unittest.skipUnless(
     os.name == "nt" and POWERSHELL and INSTALLER.is_file(),
     "installer tests require Windows and Windows PowerShell/PowerShell",
@@ -142,6 +182,64 @@ class InstallerLibraryTests(unittest.TestCase):
         )
         self._ok(result)
         self.assertIn("PARSE_OK", result.stdout)
+
+    def test_installer_parses_and_loads_in_all_available_powershell_versions(
+        self,
+    ) -> None:
+        candidates: list[Path] = []
+        for name in ("powershell.exe", "pwsh.exe", "pwsh"):
+            found = shutil.which(name)
+            if found:
+                candidate = Path(found)
+                if candidate.is_file() and all(
+                    candidate.resolve() != existing.resolve() for existing in candidates
+                ):
+                    candidates.append(candidate)
+        self.assertTrue(candidates, "Expected at least one PowerShell executable.")
+        script = (
+            "$tokens = $null\n"
+            "$errors = $null\n"
+            "[System.Management.Automation.Language.Parser]::ParseFile("
+            f"'{_ps_quote(INSTALLER)}', [ref]$tokens, [ref]$errors) | Out-Null\n"
+            "if ($errors.Count -gt 0) {\n"
+            "    $errors | ForEach-Object { Write-Output ('PARSE_ERROR: ' + $_.Message) }\n"
+            "    exit 3\n"
+            "}\n"
+            "$env:HASHCODE_INSTALLER_LIBRARY = '1'\n"
+            f". '{_ps_quote(INSTALLER)}'\n"
+            "Write-Output ('LOADED=' + (Get-NormalizedHashCodeVersion -VersionText 'v1.0.0'))\n"
+            "Write-Output ('VERSION=' + $PSVersionTable.PSVersion.Major)\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="hashcode-ps-versions-") as directory:
+            script_path = Path(directory) / "check.ps1"
+            script_path.write_text(script, encoding="utf-8-sig")
+            env = os.environ.copy()
+            env.pop("HASHCODE_VERSION", None)
+            env.pop("HASHCODE_UV_VERSION", None)
+            for executable in candidates:
+                with self.subTest(powershell=executable.name):
+                    result = subprocess.run(
+                        [
+                            str(executable),
+                            "-NoProfile",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            str(script_path),
+                        ],
+                        cwd=directory,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=120,
+                        check=False,
+                    )
+                    output = result.stdout + "\n" + result.stderr
+                    self.assertEqual(result.returncode, 0, msg=output)
+                    self.assertIn("LOADED=1.0.0", result.stdout)
+                    self.assertNotIn("PARSE_ERROR", output)
 
     def test_architecture_detection_and_uv_assets(self) -> None:
         result = self._ps(
@@ -204,15 +302,22 @@ class InstallerLibraryTests(unittest.TestCase):
             "Write-Output ('merge_trailing=' + (Merge-PathEntry -PathValue 'C:\\A;' -Entry 'C:\\B'))\n"
             "Write-Output ('merge_normal=' + (Merge-PathEntry -PathValue 'C:\\A;C:\\B' -Entry 'C:\\C'))\n"
             "Write-Output ('merge_case=' + (Merge-PathEntry -PathValue 'C:\\Windows\\System32;\"C:\\Tools\\hashcode\\\"' -Entry 'c:\\tools\\hashcode'))\n"
+            "Write-Output ('merge_dotdot=' + (Merge-PathEntry -PathValue 'C:\\Tools\\bin' -Entry 'C:\\Tools\\sub\\..\\bin'))\n"
+            "Write-Output ('contains_dotdot=' + (Test-PathListContains -PathValue 'C:\\Tools\\sub\\..\\bin' -Entry 'c:\\tools\\bin\\'))\n"
+            "$env:HASHCODE_PATH_SAMPLE = 'C:\\Tools\\EnvBin'\n"
+            "Write-Output ('contains_env=' + (Test-PathListContains -PathValue '%HASHCODE_PATH_SAMPLE%' -Entry 'C:\\Tools\\EnvBin'))\n"
             "Write-Output ('contains_blank=' + (Test-PathListContains -PathValue 'C:\\A' -Entry ''))\n"
             "$script:registryPath = 'C:\\Windows\\System32;C:\\Existing'\n"
+            "$script:registryKind = [Microsoft.Win32.RegistryValueKind]::String\n"
             "$script:setCalls = 0\n"
+            "$script:lastKind = ''\n"
             "function Get-UserRegistryPathEntry {\n"
-            "    return [pscustomobject]@{ RawPath = $script:registryPath; ValueKind = [Microsoft.Win32.RegistryValueKind]::ExpandString }\n"
+            "    return [pscustomobject]@{ RawPath = $script:registryPath; ValueKind = $script:registryKind }\n"
             "}\n"
             "function Set-UserRegistryPathEntry {\n"
             "    param([string]$Value, [Microsoft.Win32.RegistryValueKind]$ValueKind = [Microsoft.Win32.RegistryValueKind]::ExpandString)\n"
             "    $script:registryPath = $Value\n"
+            "    $script:lastKind = $ValueKind.ToString()\n"
             "    $script:setCalls++\n"
             "}\n"
             "$env:Path = 'C:\\Windows\\System32'\n"
@@ -225,11 +330,19 @@ class InstallerLibraryTests(unittest.TestCase):
             "Write-Output ('registry=' + $script:registryPath)\n"
             "Write-Output ('process=' + $env:Path)\n"
             "Write-Output ('set_calls=' + $script:setCalls)\n"
+            "Write-Output ('registry_kind=' + $script:lastKind)\n"
             "$script:registryPath = ''\n"
             "$env:Path = ''\n"
             "$emptyChanged = Add-UserPathEntry -Directory 'C:\\Tools\\hashcode'\n"
             "Write-Output ('empty_add=' + $emptyChanged)\n"
             "Write-Output ('empty_registry=' + $script:registryPath)\n"
+            "$script:registryKind = [Microsoft.Win32.RegistryValueKind]::ExpandString\n"
+            "$script:registryPath = '%USERPROFILE%\\bin;C:\\Existing'\n"
+            "$env:Path = 'C:\\Existing'\n"
+            "$expandChanged = Add-UserPathEntry -Directory 'C:\\Tools\\hashcode\\'\n"
+            "Write-Output ('expand_add=' + $expandChanged)\n"
+            "Write-Output ('expand_registry=' + $script:registryPath)\n"
+            "Write-Output ('expand_kind=' + $script:lastKind)\n"
         )
         self._ok(result)
         values = _values(result)
@@ -239,6 +352,9 @@ class InstallerLibraryTests(unittest.TestCase):
         self.assertEqual(
             values["merge_case"], 'C:\\Windows\\System32;"C:\\Tools\\hashcode\\"'
         )
+        self.assertEqual(values["merge_dotdot"], "C:\\Tools\\bin")
+        self.assertEqual(values["contains_dotdot"], "True")
+        self.assertEqual(values["contains_env"], "True")
         self.assertEqual(values["contains_blank"], "False")
         self.assertEqual(values["add_first"], "True")
         self.assertEqual(values["add_second"], "False")
@@ -249,8 +365,15 @@ class InstallerLibraryTests(unittest.TestCase):
         )
         self.assertEqual(values["process"], "C:\\Windows\\System32;C:\\Tools\\hashcode")
         self.assertEqual(values["set_calls"], "1")
+        self.assertEqual(values["registry_kind"], "String")
         self.assertEqual(values["empty_add"], "True")
         self.assertEqual(values["empty_registry"], "C:\\Tools\\hashcode")
+        self.assertEqual(values["expand_add"], "True")
+        self.assertEqual(
+            values["expand_registry"],
+            "%USERPROFILE%\\bin;C:\\Existing;C:\\Tools\\hashcode",
+        )
+        self.assertEqual(values["expand_kind"], "ExpandString")
 
     def test_sha256_verification_accepts_known_hash_and_rejects_others(self) -> None:
         with tempfile.TemporaryDirectory(prefix="hashcode-sha-") as directory:
@@ -290,10 +413,15 @@ class InstallerLibraryTests(unittest.TestCase):
             checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
             good_install = base / "good"
             bad_install = base / "bad"
+            mismatch_install = base / "mismatch"
+            failed_version_install = base / "failed-version"
 
-            def mock_body(checksum_value: str) -> str:
+            def mock_body(
+                checksum_value: str, uv_version_line: str = "uv 0.13.7 (fake)"
+            ) -> str:
                 return (
                     "$script:requests = @()\n"
+                    "$script:verifyCalls = @()\n"
                     "function Invoke-WebRequest {\n"
                     "    param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)\n"
                     "    $script:requests += $Uri\n"
@@ -303,6 +431,12 @@ class InstallerLibraryTests(unittest.TestCase):
                     "    if ($OutFile) {\n"
                     f"        Copy-Item -LiteralPath '{_ps_quote(archive)}' -Destination $OutFile\n"
                     "    }\n"
+                    "}\n"
+                    "function Invoke-CleanUvCommand {\n"
+                    "    param([string]$UvPath, [string[]]$Arguments, [switch]$Capture)\n"
+                    "    $script:verifyCalls += ,(@($Arguments) -join ' ')\n"
+                    "    $script:LastCommandExitCode = 0\n"
+                    f"    return @('{uv_version_line}')\n"
                     "}\n"
                 )
 
@@ -315,6 +449,8 @@ class InstallerLibraryTests(unittest.TestCase):
                 "Write-Output ('uvx_exists=' + (Test-Path -LiteralPath (Join-Path $env:UV_INSTALL_DIR 'uvx.exe')))\n"
                 "Write-Output ('uv_content=' + (Get-Content -Raw -LiteralPath (Join-Path $env:UV_INSTALL_DIR 'uv.exe')).Trim())\n"
                 "Write-Output ('requests=' + ($script:requests -join ','))\n"
+                "Write-Output ('verify_calls=' + ($script:verifyCalls -join '|'))\n"
+                "Write-Output ('leftovers=' + (@(Get-ChildItem -LiteralPath $env:UV_INSTALL_DIR -Force | Where-Object { $_.Name -like '.*' }).Count))\n"
             )
             self._ok(good)
             values = _values(good)
@@ -333,6 +469,8 @@ class InstallerLibraryTests(unittest.TestCase):
                 values["requests"].split(","),
                 [expected_asset, expected_asset + ".sha256"],
             )
+            self.assertEqual(values["verify_calls"], "--version")
+            self.assertEqual(values["leftovers"], "0")
 
             bad = self._ps(
                 mock_body("0" * 64)
@@ -359,6 +497,36 @@ class InstallerLibraryTests(unittest.TestCase):
             self.assertTrue(bad_values["invalid"].startswith("THREW:"))
             self.assertIn("Invalid uv version", bad_values["invalid"])
             self.assertEqual(bad_values["invalid_requests"], "0")
+
+            mismatch = self._ps(
+                mock_body(checksum, uv_version_line="uv 9.9.9 (fake)")
+                + f"$env:UV_INSTALL_DIR = '{_ps_quote(mismatch_install)}'\n"
+                "try { Install-Uv -Architecture 'x64' -RequestedUvVersion '0.13.7' | Out-Null; Write-Output 'mismatch=NO_THROW' }\n"
+                "catch { Write-Output ('mismatch=THREW:' + $_.Exception.Message) }\n"
+                "Write-Output ('mismatch_exists=' + (Test-Path -LiteralPath (Join-Path $env:UV_INSTALL_DIR 'uv.exe')))\n"
+                "Write-Output ('mismatch_leftovers=' + (@(Get-ChildItem -LiteralPath $env:UV_INSTALL_DIR -Force -ErrorAction SilentlyContinue).Count))\n"
+            )
+            self._ok(mismatch)
+            mismatch_values = _values(mismatch)
+            self.assertTrue(mismatch_values["mismatch"].startswith("THREW:"))
+            self.assertIn("does not match requested", mismatch_values["mismatch"])
+            self.assertEqual(mismatch_values["mismatch_exists"], "False")
+            self.assertEqual(mismatch_values["mismatch_leftovers"], "0")
+
+            failed_version = self._ps(
+                mock_body(checksum).replace(
+                    "$script:LastCommandExitCode = 0", "$script:LastCommandExitCode = 3"
+                )
+                + f"$env:UV_INSTALL_DIR = '{_ps_quote(failed_version_install)}'\n"
+                "try { Install-Uv -Architecture 'x64' -RequestedUvVersion '0.13.7' | Out-Null; Write-Output 'failed=NO_THROW' }\n"
+                "catch { Write-Output ('failed=THREW:' + $_.Exception.Message) }\n"
+                "Write-Output ('failed_exists=' + (Test-Path -LiteralPath (Join-Path $env:UV_INSTALL_DIR 'uv.exe')))\n"
+            )
+            self._ok(failed_version)
+            failed_values = _values(failed_version)
+            self.assertTrue(failed_values["failed"].startswith("THREW:"))
+            self.assertIn("could not be executed", failed_values["failed"])
+            self.assertEqual(failed_values["failed_exists"], "False")
 
     def test_clean_uv_command_scrubs_index_environment_and_restores_it(self) -> None:
         with tempfile.TemporaryDirectory(prefix="hashcode-fake-uv-") as directory:
@@ -428,27 +596,49 @@ class InstallerLibraryTests(unittest.TestCase):
 
     def test_install_hashcode_tool_builds_official_install_commands(self) -> None:
         result = self._ps(
-            "$script:captured = @()\n"
+            "$script:installCalls = @()\n"
+            "$script:listCalls = @()\n"
             "$script:shouldFail = $false\n"
+            "$script:installedVersion = '1.2.3'\n"
             "function Invoke-CleanUvCommand {\n"
             "    param([string]$UvPath, [string[]]$Arguments, [switch]$Capture)\n"
-            "    $script:captured = @($Arguments)\n"
+            "    if ($Arguments -contains 'list') {\n"
+            "        $script:listCalls += ,(@($Arguments) -join ' ')\n"
+            "        $script:LastCommandExitCode = 0\n"
+            "        if ($Capture) {\n"
+            "            if ($script:installedVersion) {\n"
+            "                return @('hashcode-cli v' + $script:installedVersion)\n"
+            "            }\n"
+            "            return @('')\n"
+            "        }\n"
+            "        return\n"
+            "    }\n"
+            "    $script:installCalls += ,(@($Arguments) -join ' ')\n"
             "    if ($script:shouldFail) { $script:LastCommandExitCode = 5 } else { $script:LastCommandExitCode = 0 }\n"
             "}\n"
             "$latest = Install-HashCodeTool -UvPath 'C:\\Tools\\uv.exe' -PythonPath 'C:\\Python314\\python.exe' -RequestedVersion ''\n"
             "Write-Output ('latest_package=' + $latest)\n"
-            "Write-Output ('latest_args=' + ($script:captured -join ' '))\n"
+            "Write-Output ('latest_args=' + ($script:installCalls[-1] -join ' '))\n"
+            "$script:installCalls = @()\n"
             "$pinned = Install-HashCodeTool -UvPath 'C:\\Tools\\uv.exe' -PythonPath 'C:\\Python314\\python.exe' -RequestedVersion 'v1.2.3'\n"
             "Write-Output ('pinned_package=' + $pinned)\n"
-            "Write-Output ('pinned_args=' + ($script:captured -join ' '))\n"
+            "Write-Output ('pinned_args=' + ($script:installCalls[-1] -join ' '))\n"
+            "Write-Output ('list_args=' + ($script:listCalls[-1] -join ' '))\n"
+            "$script:installedVersion = '1.0.0'\n"
+            "try { Install-HashCodeTool -UvPath 'C:\\Tools\\uv.exe' -PythonPath 'C:\\Python314\\python.exe' -RequestedVersion 'v1.2.3' | Out-Null; Write-Output 'mismatch=NO_THROW' }\n"
+            "catch { Write-Output ('mismatch=THREW:' + $_.Exception.Message) }\n"
+            "$script:installedVersion = ''\n"
+            "try { Install-HashCodeTool -UvPath 'C:\\Tools\\uv.exe' -PythonPath 'C:\\Python314\\python.exe' -RequestedVersion '' | Out-Null; Write-Output 'missing=NO_THROW' }\n"
+            "catch { Write-Output ('missing=THREW:' + $_.Exception.Message) }\n"
+            "$script:installedVersion = '1.2.3'\n"
             "$script:shouldFail = $true\n"
             "try { Install-HashCodeTool -UvPath 'C:\\Tools\\uv.exe' -PythonPath 'C:\\Python314\\python.exe' -RequestedVersion '' | Out-Null; Write-Output 'fail=NO_THROW' }\n"
             "catch { Write-Output ('fail=THREW:' + $_.Exception.Message) }\n"
             "$script:shouldFail = $false\n"
-            "$script:captured = @()\n"
+            "$script:installCalls = @()\n"
             "try { Install-HashCodeTool -UvPath 'C:\\Tools\\uv.exe' -PythonPath 'C:\\Python314\\python.exe' -RequestedVersion '1.0;calc' | Out-Null; Write-Output 'invalid=NO_THROW' }\n"
             "catch { Write-Output ('invalid=THREW:' + $_.Exception.Message) }\n"
-            "Write-Output ('invalid_uv_called=' + $script:captured.Count)\n"
+            "Write-Output ('invalid_uv_called=' + $script:installCalls.Count)\n"
         )
         self._ok(result)
         values = _values(result)
@@ -483,6 +673,11 @@ class InstallerLibraryTests(unittest.TestCase):
                 "hashcode-cli==1.2.3",
             ],
         )
+        self.assertEqual(values["list_args"], "--no-config tool list")
+        self.assertTrue(values["mismatch"].startswith("THREW:"))
+        self.assertIn("does not match requested version", values["mismatch"])
+        self.assertTrue(values["missing"].startswith("THREW:"))
+        self.assertIn("could not be verified", values["missing"])
         self.assertTrue(values["fail"].startswith("THREW:"))
         self.assertIn("uv exit code 5", values["fail"])
         self.assertTrue(values["invalid"].startswith("THREW:"))
@@ -505,10 +700,17 @@ class InstallerLibraryTests(unittest.TestCase):
             empty_path = base / "empty"
             empty_path.mkdir()
 
+            custom_dir = base / "custom-uv"
+            custom_dir.mkdir()
+            custom_uv = custom_dir / "uv.exe"
+            custom_uv.write_text("fake", encoding="ascii")
+
             local_result = self._ps(
                 f"$env:USERPROFILE = '{_ps_quote(profile)}'\n"
                 f"$env:PATH = '{_ps_quote(empty_path)}'\n"
                 "$env:CARGO_HOME = ''\n"
+                "$env:UV_INSTALL_DIR = ''\n"
+                "$env:XDG_BIN_HOME = ''\n"
                 "Write-Output ('found=' + (Find-UvCommand))\n"
             )
             self._ok(local_result)
@@ -520,6 +722,7 @@ class InstallerLibraryTests(unittest.TestCase):
             path_result = self._ps(
                 f"$env:USERPROFILE = '{_ps_quote(base / 'other-profile')}'\n"
                 f"$env:PATH = '{_ps_quote(path_dir)}'\n"
+                "$env:UV_INSTALL_DIR = ''\n"
                 "Write-Output ('found=' + (Find-UvCommand))\n"
             )
             self._ok(path_result)
@@ -528,43 +731,152 @@ class InstallerLibraryTests(unittest.TestCase):
                 path_uv.resolve(),
             )
 
+            custom_result = self._ps(
+                f"$env:USERPROFILE = '{_ps_quote(base / 'other-profile')}'\n"
+                f"$env:PATH = '{_ps_quote(empty_path)}'\n"
+                "$env:CARGO_HOME = ''\n"
+                "$env:XDG_BIN_HOME = ''\n"
+                f"$env:UV_INSTALL_DIR = '{_ps_quote(custom_dir)}'\n"
+                "Write-Output ('found=' + (Find-UvCommand))\n"
+            )
+            self._ok(custom_result)
+            self.assertEqual(
+                Path(_values(custom_result)["found"]).resolve(),
+                custom_uv.resolve(),
+            )
+
+    def test_uv_tool_bin_directory_honors_env_and_normalizes_dotdot(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hashcode-uv-bin-") as directory:
+            base = Path(directory)
+            report_uv = base / "uv-report.cmd"
+            report_uv.write_text(
+                "@echo off\r\n"
+                f"echo {base / 'data' / '..' / 'bin'}\r\n"
+                "exit /b 0\r\n",
+                encoding="ascii",
+            )
+            fail_uv = base / "uv-fail.cmd"
+            fail_uv.write_text("@echo off\r\nexit /b 1\r\n", encoding="ascii")
+            expected_bin = (base / "bin").resolve()
+            custom_bin = base / "custom-bin"
+            custom_bin.mkdir()
+            data_dir = base / "data"
+            data_dir.mkdir()
+            result = self._ps(
+                f"$reportUv = '{_ps_quote(report_uv)}'\n"
+                f"$failUv = '{_ps_quote(fail_uv)}'\n"
+                f"$base = '{_ps_quote(base)}'\n"
+                "$env:UV_TOOL_BIN_DIR = ''\n"
+                "$env:XDG_DATA_HOME = ''\n"
+                "$reported = Get-UvToolBinDirectory -UvPath $reportUv\n"
+                "Write-Output ('reported=' + $reported)\n"
+                "$env:UV_TOOL_BIN_DIR = Join-Path $base 'data\\..\\bin'\n"
+                "$matched = Get-UvToolBinDirectory -UvPath $reportUv\n"
+                "Write-Output ('matched=' + $matched)\n"
+                "$env:UV_TOOL_BIN_DIR = Join-Path $base 'elsewhere'\n"
+                "try { Get-UvToolBinDirectory -UvPath $reportUv | Out-Null; Write-Output 'mismatch=NO_THROW' }\n"
+                "catch { Write-Output ('mismatch=THREW:' + $_.Exception.Message) }\n"
+                "$env:UV_TOOL_BIN_DIR = ''\n"
+                "$env:XDG_DATA_HOME = Join-Path $base 'data'\n"
+                "$fallback = Get-UvToolBinDirectory -UvPath $failUv\n"
+                "Write-Output ('fallback=' + $fallback)\n"
+                "$env:UV_TOOL_BIN_DIR = Join-Path $base 'custom-bin'\n"
+                "$configured = Get-UvToolBinDirectory -UvPath $failUv\n"
+                "Write-Output ('configured=' + $configured)\n"
+            )
+            self._ok(result)
+            values = _values(result)
+            self.assertEqual(Path(values["reported"]).resolve(), expected_bin)
+            self.assertEqual(Path(values["matched"]).resolve(), expected_bin)
+            self.assertTrue(values["mismatch"].startswith("THREW:"))
+            self.assertIn("UV_TOOL_BIN_DIR", values["mismatch"])
+            self.assertEqual(Path(values["fallback"]).resolve(), expected_bin)
+            self.assertEqual(Path(values["configured"]).resolve(), custom_bin.resolve())
+
+    def test_managed_python_install_uses_uv_private_options_and_fails_clearly(
+        self,
+    ) -> None:
+        result = self._ps(
+            "$script:managedArgs = @()\n"
+            "$script:managedFail = $false\n"
+            "function Invoke-CleanUvCommand {\n"
+            "    param([string]$UvPath, [string[]]$Arguments, [switch]$Capture)\n"
+            "    $script:managedArgs = @($Arguments)\n"
+            "    if ($script:managedFail) { $script:LastCommandExitCode = 7 } else { $script:LastCommandExitCode = 0 }\n"
+            "}\n"
+            "function Find-UvCompatiblePython {\n"
+            "    param([string]$UvPath, [string]$Request)\n"
+            "    if ($script:managedFail) { return $null }\n"
+            "    return 'C:\\Managed\\Python314\\python.exe'\n"
+            "}\n"
+            "$path = Install-ManagedPython -UvPath 'C:\\Tools\\uv.exe' -Request '3.14'\n"
+            "Write-Output ('path=' + $path)\n"
+            "Write-Output ('args=' + ($script:managedArgs -join ' '))\n"
+            "$script:managedFail = $true\n"
+            "try { Install-ManagedPython -UvPath 'C:\\Tools\\uv.exe' -Request '3.14' | Out-Null; Write-Output 'fail=NO_THROW' }\n"
+            "catch { Write-Output ('fail=THREW:' + $_.Exception.Message) }\n"
+        )
+        self._ok(result)
+        values = _values(result)
+        self.assertEqual(values["path"], "C:\\Managed\\Python314\\python.exe")
+        self.assertEqual(
+            values["args"],
+            "--no-config python install 3.14 --no-registry --no-bin",
+        )
+        self.assertTrue(values["fail"].startswith("THREW:"))
+        self.assertIn("Python 3.14 installation failed", values["fail"])
+        self.assertIn("uv exit code 7", values["fail"])
+        self.assertIn("python.org/downloads/windows", values["fail"])
+
+    def test_find_uv_compatible_python_uses_uv_find_from_temp_directory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hashcode-uv-py-") as directory:
+            fake_uv = Path(directory) / "uv.cmd"
+            fake_uv.write_text(
+                "@echo off\r\n" f"echo {sys.executable}\r\n" "exit /b 0\r\n",
+                encoding="ascii",
+            )
+            result = self._ps(
+                f"$found = Find-UvCompatiblePython -UvPath '{_ps_quote(fake_uv)}' -Request '3.14'\n"
+                "Write-Output ('found=' + $found)\n"
+            )
+            self._ok(result)
+            found = _values(result)["found"]
+            self.assertEqual(Path(found).resolve(), Path(sys.executable).resolve())
+
     def test_full_install_flow_is_verified_and_reports_path_status(self) -> None:
         with tempfile.TemporaryDirectory(prefix="hashcode-install-flow-") as directory:
             base = Path(directory)
             bin_dir = base / "bin"
             bin_dir.mkdir()
             fake_exe = bin_dir / "hashcode.exe"
-            result = self._ps(
-                "$source = @'\n"
-                "using System;\n"
-                "public class Program {\n"
-                "    public static int Main(string[] args) {\n"
-                '        if (args.Length == 1 && args[0] == "--version") {\n'
-                '            Console.WriteLine("hashcode 0.1.0");\n'
-                "            return 0;\n"
-                "        }\n"
-                '        if (args.Length == 1 && args[0] == "--help") {\n'
-                '            Console.WriteLine("usage: hashcode [--version] <command>");\n'
-                '            Console.WriteLine("  setup      configure API keys");\n'
-                '            Console.WriteLine("  update     update HashCode");\n'
-                '            Console.WriteLine("  uninstall  remove HashCode");\n'
-                "            return 0;\n"
-                "        }\n"
-                "        return 2;\n"
-                "    }\n"
-                "}\n"
-                "'@\n"
-                f"Add-Type -TypeDefinition $source -OutputAssembly '{_ps_quote(fake_exe)}' -OutputType ConsoleApplication\n"
+            uv_mock = (
                 "$script:uvCalls = @()\n"
-                "$script:addCalls = 0\n"
-                "$script:addReturn = $true\n"
+                "$script:installCalls = @()\n"
+                "$script:metadataVersion = '1.0.0'\n"
+                "$script:exeVersion = '1.0.0'\n"
                 "function Find-CompatiblePython { return '"
                 + _ps_quote(sys.executable)
                 + "' }\n"
                 "function Find-UvCommand { return 'C:\\Fake\\uv.exe' }\n"
                 "function Invoke-CleanUvCommand {\n"
                 "    param([string]$UvPath, [string[]]$Arguments, [switch]$Capture)\n"
-                "    $script:uvCalls += ,(@($Arguments) -join ' ')\n"
+                "    $call = @($Arguments) -join ' '\n"
+                "    $script:uvCalls += ,$call\n"
+                "    if ($Arguments -contains '--version') {\n"
+                "        $script:LastCommandExitCode = 0\n"
+                "        if ($Capture) { return @('uv 0.13.7 (fake)') }\n"
+                "        return\n"
+                "    }\n"
+                "    if ($Arguments -contains 'list') {\n"
+                "        $script:LastCommandExitCode = 0\n"
+                "        if ($Capture) { return @('hashcode-cli v' + $script:metadataVersion) }\n"
+                "        return\n"
+                "    }\n"
+                "    if ($Arguments -contains 'install') {\n"
+                "        $script:installCalls += ,$call\n"
+                "        $script:LastCommandExitCode = 0\n"
+                "        return\n"
+                "    }\n"
                 "    $script:LastCommandExitCode = 0\n"
                 "    if ($Capture) { return @('') }\n"
                 "}\n"
@@ -572,44 +884,168 @@ class InstallerLibraryTests(unittest.TestCase):
                 + _ps_quote(bin_dir)
                 + "' }\n"
                 "function Add-UserPathEntry { param([string]$Directory) $script:addCalls++; return $script:addReturn }\n"
+            )
+            result = self._ps(
+                _fake_hashcode_exe_ps(fake_exe) + uv_mock + "$script:addCalls = 0\n"
+                "$script:addReturn = $true\n"
+                "$env:PYTHONPATH = 'C:\\FakeRepo'\n"
                 "$skipExit = Invoke-HashCodeInstall -RequestedVersion '' -RequestedUvVersion '0.13.7' -SkipUserPathUpdate\n"
                 "Write-Output ('skip_exit=' + $skipExit)\n"
                 "Write-Output ('skip_add_calls=' + $script:addCalls)\n"
                 "Write-Output ('skip_uv_calls=' + ($script:uvCalls -join ' || '))\n"
                 "$script:uvCalls = @()\n"
                 "$script:addReturn = $true\n"
-                "$firstExit = Invoke-HashCodeInstall\n"
+                "$firstExit = Invoke-HashCodeInstall -RequestedVersion 'v1.0.0'\n"
                 "Write-Output ('first_exit=' + $firstExit)\n"
                 "Write-Output ('first_add_calls=' + $script:addCalls)\n"
+                "Write-Output ('first_install_calls=' + ($script:installCalls -join ' || '))\n"
                 "$script:addReturn = $false\n"
                 "$secondExit = Invoke-HashCodeInstall\n"
                 "Write-Output ('second_exit=' + $secondExit)\n"
                 "Write-Output ('second_add_calls=' + $script:addCalls)\n"
                 "Write-Output ('second_uv_calls=' + ($script:uvCalls -join ' || '))\n"
+                "Write-Output ('pythonpath_restored=' + $env:PYTHONPATH)\n"
+                "$script:metadataVersion = '2.0.0'\n"
+                "try { Invoke-HashCodeInstall -RequestedVersion '' | Out-Null; Write-Output 'version_mismatch=NO_THROW' }\n"
+                "catch { Write-Output ('version_mismatch=THREW:' + $_.Exception.Message) }\n"
             )
+            self._ok(result)
+            values = _values(result)
+            self.assertEqual(values["skip_exit"], "0")
+            self.assertEqual(values["skip_add_calls"], "0")
+            skip_calls = values["skip_uv_calls"].split(" || ")
+            self.assertEqual(skip_calls[0], "--version")
+            self.assertIn("tool install --force --no-config", skip_calls[1])
+            self.assertIn("--default-index https://pypi.org/simple", skip_calls[1])
+            self.assertIn("--python " + sys.executable, skip_calls[1])
+            self.assertTrue(skip_calls[1].endswith("hashcode-cli"))
+            self.assertEqual(values["first_exit"], "0")
+            self.assertEqual(values["second_exit"], "0")
+            self.assertEqual(values["first_add_calls"], "1")
+            self.assertEqual(values["second_add_calls"], "2")
+            self.assertIn("hashcode-cli==1.0.0", values["first_install_calls"])
+            second_calls = values["second_uv_calls"].split(" || ")
+            self.assertEqual(len(second_calls), 8)
+            self.assertTrue(all("http://" not in call for call in second_calls))
+            self.assertEqual(values["pythonpath_restored"], "C:\\FakeRepo")
+            self.assertTrue(values["version_mismatch"].startswith("THREW:"))
+            self.assertIn(
+                "package metadata reports '2.0.0'", values["version_mismatch"]
+            )
+            text = result.stdout
+            self.assertIn("HashCode installed successfully: hashcode 1.0.0", text)
+            self.assertIn("Next steps:", text)
+            self.assertIn("hashcode setup", text)
+            self.assertIn("hashcode --version | hashcode --help", text)
+            self.assertIn(f"Added {bin_dir} to the user PATH", text)
+            self.assertIn(f"already on user and current-process PATH: {bin_dir}", text)
+
+    def test_install_flow_installs_managed_python_when_no_compatible_python(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(
+            prefix="hashcode-install-managed-py-"
+        ) as directory:
+            base = Path(directory)
+            bin_dir = base / "bin"
+            bin_dir.mkdir()
+            fake_exe = bin_dir / "hashcode.exe"
+            result = self._ps(
+                _fake_hashcode_exe_ps(fake_exe) + "$script:managedCalls = 0\n"
+                "$script:uvFindCalls = @()\n"
+                "$script:installCalls = @()\n"
+                "function Find-CompatiblePython { return $null }\n"
+                "function Find-UvCompatiblePython {\n"
+                "    param([string]$UvPath, [string]$Request)\n"
+                "    $script:uvFindCalls += ,($Request)\n"
+                "    return $null\n"
+                "}\n"
+                "function Install-ManagedPython {\n"
+                "    param([string]$UvPath, [string]$Request)\n"
+                "    $script:managedCalls++\n"
+                "    $script:managedRequest = $Request\n"
+                "    return '" + _ps_quote(sys.executable) + "'\n"
+                "}\n"
+                "function Find-UvCommand { return 'C:\\Fake\\uv.exe' }\n"
+                "function Invoke-CleanUvCommand {\n"
+                "    param([string]$UvPath, [string[]]$Arguments, [switch]$Capture)\n"
+                "    if ($Arguments -contains '--version') {\n"
+                "        $script:LastCommandExitCode = 0\n"
+                "        if ($Capture) { return @('uv 0.13.7') }\n"
+                "        return\n"
+                "    }\n"
+                "    if ($Arguments -contains 'list') {\n"
+                "        $script:LastCommandExitCode = 0\n"
+                "        if ($Capture) { return @('hashcode-cli v1.0.0') }\n"
+                "        return\n"
+                "    }\n"
+                "    if ($Arguments -contains 'install') {\n"
+                "        $script:installCalls += ,(@($Arguments) -join ' ')\n"
+                "        $script:LastCommandExitCode = 0\n"
+                "        return\n"
+                "    }\n"
+                "    $script:LastCommandExitCode = 0\n"
+                "}\n"
+                "function Get-UvToolBinDirectory { param([string]$UvPath) return '"
+                + _ps_quote(bin_dir)
+                + "' }\n"
+                "function Add-UserPathEntry { param([string]$Directory) return $false }\n"
+                "$exit = Invoke-HashCodeInstall -RequestedVersion 'v1.0.0' -SkipUserPathUpdate\n"
+                "Write-Output ('exit=' + $exit)\n"
+                "Write-Output ('managed_calls=' + $script:managedCalls)\n"
+                "Write-Output ('managed_request=' + $script:managedRequest)\n"
+                "Write-Output ('uv_find_calls=' + ($script:uvFindCalls -join ','))\n"
+                "Write-Output ('install_calls=' + ($script:installCalls -join ' || '))\n"
+            )
+            self._ok(result)
+            values = _values(result)
+            self.assertEqual(values["exit"], "0")
+            self.assertEqual(values["managed_calls"], "1")
+            self.assertEqual(values["managed_request"], "3.14")
+            self.assertEqual(values["uv_find_calls"], "3.14")
+            install_call = values["install_calls"]
+            self.assertIn("--python " + sys.executable, install_call)
+            self.assertTrue(install_call.endswith("hashcode-cli==1.0.0"))
+            self.assertIn(
+                "HashCode installed successfully: hashcode 1.0.0", result.stdout
+            )
+
+    def test_install_flow_reports_uv_and_managed_python_failures_clearly(self) -> None:
+        result = self._ps(
+            "function Find-UvCommand { return 'C:\\Fake\\uv.exe' }\n"
+            "function Invoke-CleanUvCommand {\n"
+            "    param([string]$UvPath, [string[]]$Arguments, [switch]$Capture)\n"
+            "    $script:LastCommandExitCode = 9\n"
+            "    if ($Capture) { return @('not uv output') }\n"
+            "}\n"
+            "try { Invoke-HashCodeInstall | Out-Null; Write-Output 'uv_fail=NO_THROW' }\n"
+            "catch { Write-Output ('uv_fail=THREW:' + $_.Exception.Message) }\n"
+        )
         self._ok(result)
         values = _values(result)
-        self.assertEqual(values["skip_exit"], "0")
-        self.assertEqual(values["skip_add_calls"], "0")
-        skip_calls = values["skip_uv_calls"].split(" || ")
-        self.assertEqual(skip_calls[0], "--version")
-        self.assertIn("tool install --force --no-config", skip_calls[1])
-        self.assertIn("--default-index https://pypi.org/simple", skip_calls[1])
-        self.assertTrue(skip_calls[1].endswith("hashcode-cli"))
-        self.assertEqual(values["first_exit"], "0")
-        self.assertEqual(values["second_exit"], "0")
-        self.assertEqual(values["first_add_calls"], "1")
-        self.assertEqual(values["second_add_calls"], "2")
-        second_calls = values["second_uv_calls"].split(" || ")
-        self.assertEqual(len(second_calls), 4)
-        self.assertTrue(all("http://" not in call for call in second_calls))
-        text = result.stdout
-        self.assertIn("HashCode installed successfully: hashcode 0.1.0", text)
-        self.assertIn("Next steps:", text)
-        self.assertIn("hashcode setup", text)
-        self.assertIn("hashcode --version | hashcode --help", text)
-        self.assertIn(f"Added {bin_dir} to the user PATH", text)
-        self.assertIn(f"Tool directory is already on PATH: {bin_dir}", text)
+        self.assertTrue(values["uv_fail"].startswith("THREW:"))
+        self.assertIn(
+            "Existing uv at 'C:\\Fake\\uv.exe' could not be executed", values["uv_fail"]
+        )
+
+        result = self._ps(
+            "function Find-UvCommand { return 'C:\\Fake\\uv.exe' }\n"
+            "function Invoke-CleanUvCommand {\n"
+            "    param([string]$UvPath, [string[]]$Arguments, [switch]$Capture)\n"
+            "    $script:LastCommandExitCode = 0\n"
+            "    if ($Capture) { return @('uv 0.13.7') }\n"
+            "}\n"
+            "function Find-CompatiblePython { return $null }\n"
+            "function Find-UvCompatiblePython { return $null }\n"
+            "function Install-ManagedPython { throw 'Python 3.14 installation failed (uv exit code 8). Install Python manually from https://www.python.org/downloads/windows/ and retry.' }\n"
+            "try { Invoke-HashCodeInstall | Out-Null; Write-Output 'py_fail=NO_THROW' }\n"
+            "catch { Write-Output ('py_fail=THREW:' + $_.Exception.Message) }\n"
+        )
+        self._ok(result)
+        values = _values(result)
+        self.assertTrue(values["py_fail"].startswith("THREW:"))
+        self.assertIn("Python 3.14 installation failed", values["py_fail"])
+        self.assertIn("python.org/downloads/windows", values["py_fail"])
 
 
 @unittest.skipUnless(
@@ -694,40 +1130,6 @@ class InstallerTopLevelTests(unittest.TestCase):
         self.assertIn("Unsupported Windows architecture", result.stdout)
         self.assertIn("SESSION_ALIVE", result.stdout)
         self.assertNotIn("IEX_RETURNED", result.stdout)
-
-    def test_file_invocation_reports_missing_python_with_clear_error(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="hashcode-no-python-") as directory:
-            empty_path = Path(directory) / "empty-path"
-            empty_path.mkdir()
-            env = os.environ.copy()
-            env.pop("HASHCODE_INSTALLER_LIBRARY", None)
-            env.pop("HASHCODE_VERSION", None)
-            env.pop("PROCESSOR_ARCHITEW6432", None)
-            env["PROCESSOR_ARCHITECTURE"] = "AMD64"
-            env["PATH"] = str(empty_path)
-            result = subprocess.run(
-                [
-                    POWERSHELL,
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(INSTALLER),
-                ],
-                cwd=directory,
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=120,
-                check=False,
-            )
-        combined = result.stdout + "\n" + result.stderr
-        self.assertEqual(result.returncode, 1, msg=combined)
-        self.assertIn("HashCode installation failed:", combined)
-        self.assertIn("Python 3.14 or newer was not found", combined)
-        self.assertIn("python.org/downloads/windows", combined)
 
 
 if __name__ == "__main__":

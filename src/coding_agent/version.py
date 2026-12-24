@@ -5,7 +5,7 @@ from __future__ import annotations
 from importlib.metadata import PackageNotFoundError, version
 
 DISTRIBUTION_NAME = "hashcode-cli"
-FALLBACK_VERSION = "0.1.0"
+FALLBACK_VERSION = "1.0.0"
 
 
 def get_version() -> str:
