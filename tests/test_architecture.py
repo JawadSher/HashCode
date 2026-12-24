@@ -82,7 +82,10 @@ class OwnershipBoundaryTests(unittest.TestCase):
             for path in _files()
             if any(module.startswith("langgraph") for module in _imported_modules(path))
         }
-        self.assertEqual(importers, {"graph/builder.py"})
+        self.assertEqual(
+            importers,
+            {"graph/builder.py", "graph/checkpoint_sqlite.py"},
+        )
 
     def test_langgraph_remains_the_workflow_orchestrator(self) -> None:
         source = (SRC / "graph" / "builder.py").read_text(encoding="utf-8")

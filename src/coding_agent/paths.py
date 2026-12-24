@@ -15,6 +15,7 @@ from pathlib import Path
 APP_DIR_NAME = "hashcode"
 ENV_CONFIG_FILENAME = "config.env"
 JSON_CONFIG_FILENAME = "config.json"
+SESSION_STORE_FILENAME = "sessions.sqlite3"
 USER_CONFIG_KEYS = frozenset(
     {
         "GROQ_API_KEY",
@@ -35,6 +36,8 @@ USER_CONFIG_KEYS = frozenset(
         "CODING_AGENT_MAX_STAGNANT_CYCLE_LENGTH",
         "CODING_AGENT_TOOL_OUTPUT_MAX_CHARS",
         "CODING_AGENT_TOOL_TIMEOUT",
+        "CODING_AGENT_PERSIST_SESSIONS",
+        "CODING_AGENT_SESSION_DB",
     }
 )
 
@@ -60,6 +63,14 @@ def user_env_file() -> Path:
 def user_json_config_file() -> Path:
     """Return the per-user JSON preferences file path."""
     return user_config_dir() / JSON_CONFIG_FILENAME
+
+
+def session_checkpoint_path() -> Path:
+    """Return the persistent session store path, honoring env overrides."""
+    override = os.getenv("CODING_AGENT_SESSION_DB", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return user_config_dir() / SESSION_STORE_FILENAME
 
 
 def source_checkout_root() -> Path | None:

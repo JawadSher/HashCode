@@ -1,7 +1,8 @@
 # HashCode Phase 2 Audit — Post-Implementation Opportunities
 
-**Status:** In progress; P2-02 (session-scoped `/undo`) is implemented. The
-remaining P2-01 and P2-03 through P2-05 items are proposals.
+**Status:** In progress; P2-01 (persistent session/checkpoint storage) and
+P2-02 (session-scoped `/undo`) are implemented. P2-03 through P2-05 remain
+proposals.
 
 **Scope:** Verified gaps remaining after Phase 1 (TASK-01 through TASK-11)
 completed. This audit reuses the Ground Rules from
@@ -13,15 +14,23 @@ not trade correctness for token savings.
 ## Verified Findings
 
 ### P2-01 — Session state is process-local only
-- `graph/builder.py` compiles with `MemorySaver`; checkpoints exist only in
-  the current process.
-- `cli.py` creates a random `thread_id` at every startup, so a new process
-  cannot resume an interrupted task or retain session context.
-- **Impact:** Important for long tasks, crashes, and user restarts.
-- **Proposed direction:** Optional persistent checkpoint store (for example a
-  standard-library SQLite-backed checkpointer if compatible with the installed
-  LangGraph version) with explicit session IDs/resume controls. Must preserve
-  per-task state reset and session-scoped change journal semantics.
+- **Implemented:** `graph/checkpoint_sqlite.py` provides a standard-library
+  SQLite `BaseCheckpointSaver` compatible with the installed LangGraph
+  version (verified against `langgraph-checkpoint` 4.3.2), and
+  `graph/builder.py` accepts a checkpointer while keeping `MemorySaver` as the
+  default.
+- `cli.py` adds opt-in `--session <id>`, `--new-session`, `--list-sessions`,
+  and `--delete-session <id>` controls plus `CODING_AGENT_PERSIST_SESSIONS` /
+  `CODING_AGENT_SESSION_DB`. Interrupted graph checkpoints resume with
+  `invoke(None, config)`, and `session_resume` is emitted.
+- Per-task fields still reset between tasks while session-scoped fields
+  (mode, permission mode, retry limit, session allowlist, change journal, and
+  change summary) carry forward. The change journal is serialized through the
+  allowlisted checkpoint serializer, so `/undo` works across process restarts.
+  `--purge-config` removes the owned SQLite store along with other user
+  configuration.
+- **Impact:** Long tasks, crashes, and restarts can now resume without losing
+  session context or rollback capability.
 
 ### P2-02 — Rollback exists internally but is not user-accessible
 - Conflict-aware rollback is implemented in `tools/change_tracker.py`,
@@ -85,7 +94,7 @@ not trade correctness for token savings.
 
 | Task | Status | Notes |
 | --- | --- | --- |
-| P2-01 Persistent session/checkpoint storage | Proposed | Awaiting storage/compatibility decision |
+| P2-01 Persistent session/checkpoint storage | Implemented | Standard-library SQLite `BaseCheckpointSaver`, opt-in CLI session flags/config, interrupted-run resume, session-field carryover, and cross-process `/undo` |
 | P2-02 User-facing `/undo` rollback command | Implemented | Session-scoped `/undo` with tracked-change preview, confirmation, conflict reporting, journal reuse, and `rollback`/`rollback_cancelled` events |
 | P2-03 Wire cancellation through CLI and graph invocation | Proposed | — |
 | P2-04 Provider usage/token accounting | Proposed | — |
@@ -101,7 +110,6 @@ not trade correctness for token savings.
 
 ## Next Task
 
-P2-02 is complete. The next recommended candidate is **P2-01** if durable
-cross-process sessions are the priority, or **P2-03** for bounded Ctrl+C
-cancellation during active runs. P2-01 needs a dependency/compatibility check;
-P2-03 can build on the existing `cancel_event` loop support.
+P2-01 and P2-02 are complete. The next recommended candidate is **P2-03** —
+wire Ctrl+C cancellation through the CLI and graph invocation using the
+existing `cancel_event` loop support, with no new dependencies.

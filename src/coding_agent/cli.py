@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import re
+import sqlite3
 import sys
 import uuid
 from pathlib import Path
 from typing import Sequence
 
-from .config import AGENT_MODE, PERMISSION_MODE
+from .config import AGENT_MODE, PERMISSION_MODE, PERSIST_SESSIONS
 from .distribution import (
     _is_console_script,
     uninstall,
@@ -16,10 +18,27 @@ from .distribution import (
     version_text,
 )
 from .events import emit_event, set_session_id
-from .graph.builder import graph
+from .graph.builder import build_checkpoint_saver, build_graph, graph
 from .modes import normalize_mode
+from .paths import session_checkpoint_path
 from .setup_config import run_setup
-from .state import initial_task_state
+from .state import SESSION_SCOPED_FIELDS, initial_task_state
+
+_SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_SESSION_CARRY_FIELDS = tuple(
+    name for name in SESSION_SCOPED_FIELDS if name != "pending_tasks"
+)
+
+
+def _normalize_session_id(value: str) -> str:
+    """Validate an explicit session ID before using it as a thread ID."""
+    text = str(value).strip()
+    if not _SESSION_ID_PATTERN.fullmatch(text):
+        raise ValueError(
+            "Invalid session id. Use 1-128 letters, digits, '.', '_', ':', "
+            "or '-', starting with a letter or digit."
+        )
+    return text
 
 
 def create_initial_state() -> dict[str, object]:
@@ -34,6 +53,29 @@ def create_initial_state() -> dict[str, object]:
         ),
         permission_mode=PERMISSION_MODE,
     )
+
+
+def _task_state_with_session_fields(
+    active_graph: object,
+    config: dict[str, dict[str, str]],
+) -> dict[str, object]:
+    """Build fresh per-task state while carrying session-scoped checkpoint data."""
+    state = create_initial_state()
+    get_state = getattr(active_graph, "get_state", None)
+    if not callable(get_state):
+        return state
+    snapshot = get_state(config)
+    values = getattr(snapshot, "values", None)
+    if not isinstance(values, dict):
+        return state
+    for name in _SESSION_CARRY_FIELDS:
+        if name not in values:
+            continue
+        value = values[name]
+        if isinstance(value, list):
+            value = list(value)
+        state[name] = value
+    return state
 
 
 def _result_value(result: object, key: str, default: object = None) -> object:
@@ -63,6 +105,27 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=version_text(),
         help="show the installed HashCode version and exit",
+    )
+    session_group = parser.add_mutually_exclusive_group()
+    session_group.add_argument(
+        "--session",
+        metavar="ID",
+        help="resume or create a persistent session with this ID",
+    )
+    session_group.add_argument(
+        "--new-session",
+        action="store_true",
+        help="start a new persistent session and print its ID",
+    )
+    session_group.add_argument(
+        "--list-sessions",
+        action="store_true",
+        help="list persisted session IDs and exit",
+    )
+    session_group.add_argument(
+        "--delete-session",
+        metavar="ID",
+        help="delete a persisted session and exit",
     )
     subparsers = parser.add_subparsers(dest="command", metavar="<command>")
 
@@ -147,44 +210,141 @@ def _resolve_argv(argv: Sequence[str] | None) -> list[str]:
         "setup",
         "update",
         "uninstall",
+        "--session",
+        "--new-session",
+        "--list-sessions",
+        "--delete-session",
     }
     if raw[0] in known_first or _is_console_script(sys.argv[0]):
         return raw
     return []
 
 
-def _run_interactive_agent() -> int:
+def _report_cli_task_result(result: object) -> bool:
+    """Emit completion metadata and return True when the session should exit."""
+    execution_status = _result_value(result, "execution_status", "")
+    if execution_status == "exited":
+        return True
+    emit_event(
+        "final_completion",
+        execution_status=execution_status,
+        validation_status=_result_value(result, "validation_status", ""),
+        agent_mode=_result_value(result, "agent_mode", ""),
+        modified_files=_result_value(result, "modified_files", []),
+        deleted_paths=_result_value(result, "deleted_paths", []),
+    )
+    return False
+
+
+def _list_sessions() -> int:
+    """Print persisted session IDs, if the optional store exists."""
+    path = session_checkpoint_path()
+    if not path.exists():
+        print("No persisted sessions.")
+        return 0
+    try:
+        saver = build_checkpoint_saver(path)
+        session_ids = saver.list_thread_ids()
+    except (OSError, sqlite3.Error) as exc:
+        print(f"Could not read persistent sessions: {exc}")
+        return 1
+    if not session_ids:
+        print("No persisted sessions.")
+        return 0
+    for session_id in session_ids:
+        print(session_id)
+    return 0
+
+
+def _delete_session(session_id: str) -> int:
+    """Delete one persisted session from the optional checkpoint store."""
+    path = session_checkpoint_path()
+    if not path.exists():
+        print(f"Session not found: {session_id}")
+        return 1
+    try:
+        saver = build_checkpoint_saver(path)
+        if not saver.has_thread(session_id):
+            print(f"Session not found: {session_id}")
+            return 1
+        saver.delete_thread(session_id)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"Could not delete persistent session: {exc}")
+        return 1
+    print(f"Deleted session {session_id}.")
+    return 0
+
+
+def _run_interactive_agent(
+    *,
+    session_id: str | None = None,
+    new_session: bool = False,
+) -> int:
     """Run the interactive terminal agent until the developer exits."""
     from .ui import render_header
+    from .ui.console import console
     from .ui.prompts import get_mode, set_mode
 
     set_mode(normalize_mode(AGENT_MODE), override=False)
     render_header(str(Path.cwd()), get_mode(), centered=True)
-    thread_id = str(uuid.uuid4())
+
+    persist = bool(PERSIST_SESSIONS or session_id is not None or new_session)
+    active_graph = graph
+    thread_id = session_id or str(uuid.uuid4())
+    if persist:
+        try:
+            saver = build_checkpoint_saver(session_checkpoint_path())
+            existing_session = saver.has_thread(thread_id)
+            active_graph = build_graph(checkpointer=saver)
+        except (OSError, sqlite3.Error) as exc:
+            console.print(f"Persistent sessions unavailable: {exc}", style="error")
+            return 1
+        if existing_session:
+            console.print(f"Resuming session {thread_id}.", style="muted")
+        else:
+            console.print(
+                f"Session {thread_id}  ·  resume with: hashcode --session {thread_id}",
+                style="muted",
+            )
+
     set_session_id(thread_id)
+    config = {"configurable": {"thread_id": thread_id}}
+    if persist:
+        try:
+            snapshot = active_graph.get_state(config)
+        except (OSError, sqlite3.Error) as exc:
+            console.print(f"Could not inspect session state: {exc}", style="error")
+            return 1
+        next_nodes = tuple(getattr(snapshot, "next", ()) or ())
+        if next_nodes:
+            emit_event(
+                "session_resume",
+                session_id=thread_id,
+                next_nodes=list(next_nodes),
+            )
+            console.print(
+                f"Resuming interrupted task ({', '.join(next_nodes)}).",
+                style="muted",
+            )
+            set_session_id(thread_id)
+            result = active_graph.invoke(None, config=config)
+            set_session_id(thread_id)
+            if _report_cli_task_result(result):
+                return 0
 
     while True:
         # The agent runtime may set its own session ID; restore the CLI session
         # for every task so events from different tasks stay distinguishable.
         set_session_id(thread_id)
-        result = graph.invoke(
-            create_initial_state(),
-            config={"configurable": {"thread_id": thread_id}},
-        )
+        try:
+            task_state = _task_state_with_session_fields(active_graph, config)
+        except (OSError, sqlite3.Error) as exc:
+            console.print(f"Could not read session state: {exc}", style="error")
+            return 1
+        result = active_graph.invoke(task_state, config=config)
         set_session_id(thread_id)
-
-        execution_status = _result_value(result, "execution_status", "")
-        if execution_status == "exited":
+        if _report_cli_task_result(result):
             break
-
-        emit_event(
-            "final_completion",
-            execution_status=execution_status,
-            validation_status=_result_value(result, "validation_status", ""),
-            agent_mode=_result_value(result, "agent_mode", ""),
-            modified_files=_result_value(result, "modified_files", []),
-            deleted_paths=_result_value(result, "deleted_paths", []),
-        )
     return 0
 
 
@@ -198,8 +358,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         if code is None:
             return 0
         return code if isinstance(code, int) else 1
+    if getattr(args, "list_sessions", False):
+        return _list_sessions()
+    if getattr(args, "delete_session", None) is not None:
+        try:
+            session_id = _normalize_session_id(args.delete_session)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        return _delete_session(session_id)
+    session_id = None
+    if getattr(args, "session", None) is not None:
+        try:
+            session_id = _normalize_session_id(args.session)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     if not getattr(args, "command", None):
-        return _run_interactive_agent()
+        return _run_interactive_agent(
+            session_id=session_id,
+            new_session=bool(getattr(args, "new_session", False)),
+        )
     handler = getattr(args, "handler", None)
     if handler is None:
         parser.print_help()

@@ -137,6 +137,17 @@ ERROR_RESEARCH_ENABLED: bool = os.getenv(
     "on",
 }
 
+# Opt-in persistent session/checkpoint storage. Passing --session or
+# --new-session to the CLI also enables persistence for that run.
+PERSIST_SESSIONS: bool = os.getenv(
+    "CODING_AGENT_PERSIST_SESSIONS", "0"
+).strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
 # Maximum tool-loop iterations per task.
 AGENT_LOOP_MAX_STEPS: int = int(os.getenv("CODING_AGENT_MAX_STEPS", "8"))
 

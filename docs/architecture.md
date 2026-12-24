@@ -78,7 +78,10 @@ Source layout:
 ## 2. Agent execution lifecycle
 
 `main.py` calls `cli.main`, which invokes the compiled graph once per task with
-a stable `thread_id`. The graph nodes are:
+a stable `thread_id`. By default checkpoints use a process-local `MemorySaver`;
+opt-in persistent sessions compile the same graph with the standard-library
+SQLite saver in `graph/checkpoint_sqlite.py` so session-scoped state and the
+change journal survive process restarts. The graph nodes are:
 
 | Node | Purpose |
 |---|---|
@@ -616,6 +619,8 @@ All configuration is environment-based (`.env` via python-dotenv) and lives in
 | `CODING_AGENT_MAX_STAGNANT_CYCLE_LENGTH` | `3` | Longest alternating cycle considered stagnant |
 | `CODING_AGENT_TOOL_OUTPUT_MAX_CHARS` | `8000` | Tool result size limit |
 | `CODING_AGENT_TOOL_TIMEOUT` | `120` | Read-only tool timeout (seconds) |
+| `CODING_AGENT_PERSIST_SESSIONS` | `0` | Persist CLI sessions by default |
+| `CODING_AGENT_SESSION_DB` | platform config dir | Override SQLite session store path |
 | `CODING_AGENT_DEBUG` | `0` | Emit `debug.*` decision metadata |
 
 Never commit `.env` files or API keys. The event log redacts secret-named

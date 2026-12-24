@@ -43,6 +43,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 ## Highlights
 
 - LangGraph-based stateful workflow with checkpointing
+- Opt-in persistent sessions backed by a standard-library SQLite checkpoint store: `--session <id>`, `--new-session`, `--list-sessions`, and `--delete-session` preserve session-scoped context and the change journal across restarts and resume interrupted graph runs
 - Installable Windows CLI (`hashcode` from the `hashcode-cli` package) with a one-command PowerShell installer, isolated `uv` tool environment, no administrator rights, and no repository clone
 - Guided first-time API setup (`hashcode setup`) that validates and stores keys in a private per-user configuration file without printing them
 - Built-in `hashcode update` (including version pinning) and `hashcode uninstall` commands that preserve user configuration unless explicitly asked to remove it
@@ -346,6 +347,9 @@ TAVILY_API_KEY=your_tavily_api_key_here
 # Opt-in web research on error requests (1/0; default off)
 # CODING_AGENT_ERROR_RESEARCH=0
 # CODING_AGENT_DEBUG=0
+# Opt-in persistent sessions (1/0; default off) and optional store path
+# CODING_AGENT_PERSIST_SESSIONS=0
+# CODING_AGENT_SESSION_DB=
 ```
 
 Existing project `.env` files remain fully supported. You can also run `uv run hashcode setup` to store your keys in the per-user configuration file described below. Never commit `.env` or paste API keys into source files or logs.
@@ -390,12 +394,39 @@ HashCode starts its terminal interface in the current directory, detects the pro
 | `hashcode` | Start the interactive agent in the current directory |
 | `hashcode --version` / `hashcode -V` | Show the installed version |
 | `hashcode --help` / `hashcode -h` | Show usage and commands |
+| `hashcode --session <id>` | Resume or create a persistent session with this ID |
+| `hashcode --new-session` | Start a new persistent session and print its ID |
+| `hashcode --list-sessions` | List persisted session IDs and exit |
+| `hashcode --delete-session <id>` | Delete one persisted session and exit |
 | `hashcode setup` | Guide configuration of `GROQ_API_KEY` and `TAVILY_API_KEY` |
 | `hashcode update` | Update to the latest published release from official PyPI |
 | `hashcode update 0.2.0` / `hashcode update --version 0.2.0` | Install (pin) a specific release version |
 | `hashcode uninstall` | Remove the HashCode tool; user configuration is preserved |
-| `hashcode uninstall --purge-config` | Also remove HashCode-owned configuration/history files |
+| `hashcode uninstall --purge-config` | Also remove HashCode-owned configuration/history/session files |
 | `hashcode uninstall --yes` / `-y` | Skip the uninstall confirmation prompt |
+
+### Persistent sessions
+
+By default HashCode uses an in-memory LangGraph checkpointer, so a new process
+starts with a fresh random thread. To keep session-scoped state across runs, use
+`--session <id>` (resume or create), `--new-session` (generate and print an ID),
+or set `CODING_AGENT_PERSIST_SESSIONS=1` to persist every interactive run. Set
+`CODING_AGENT_SESSION_DB` to override the default store location
+(`%APPDATA%\hashcode\sessions.sqlite3` on Windows, or the platform config
+directory elsewhere).
+
+The SQLite store uses Python's standard library only. It persists LangGraph
+checkpoints, pending graph writes, and the session change journal through the
+existing allowlisted serializer. Each new task still starts with fresh
+task-scoped fields, while session-scoped fields (mode, permission mode, retry
+limit, session allowlist, change journal, and change summary) carry forward.
+Interrupted graph runs resume from their last checkpoint when the session is
+reopened, and `/undo` can roll back changes from an earlier process because the
+journal travels with the checkpoint. The store contains project content, so it
+is treated as private local state; use `--delete-session <id>` to remove a
+session explicitly, or `hashcode uninstall --purge-config` to remove all
+HashCode-owned session data. Session IDs may contain letters, digits, `.`,
+`_`, `:`, and `-` (1-128 characters, starting with a letter or digit).
 
 ### Updating
 
@@ -417,7 +448,7 @@ hashcode update 0.2.0
 hashcode uninstall
 ```
 
-By default only HashCode itself is removed from the `uv` tool environment. API configuration (`%APPDATA%\hashcode\config.env`), theme preferences (`config.json`), and history are preserved. Project files and the structured `events.jsonl` log are never touched.
+By default only HashCode itself is removed from the `uv` tool environment. API configuration (`%APPDATA%\hashcode\config.env`), theme preferences (`config.json`), history, and persistent session data (`sessions.sqlite3`) are preserved. Project files and the structured `events.jsonl` log are never touched.
 
 To explicitly remove HashCode-owned user configuration as well:
 
@@ -425,7 +456,7 @@ To explicitly remove HashCode-owned user configuration as well:
 hashcode uninstall --purge-config
 ```
 
-You will be asked to confirm (or pass `--yes` in scripts). `--purge-config` removes only HashCode-owned files in `%APPDATA%\hashcode` (`config.env`, `config.json`, `history`, and `.config.env.*` temporary files) and removes the directory only if it is then empty. Unrelated files in that directory, other environment variables, and all projects/logs are left in place.
+You will be asked to confirm (or pass `--yes` in scripts). `--purge-config` removes only HashCode-owned files in `%APPDATA%\hashcode` (`config.env`, `config.json`, `history`, `sessions.sqlite3` with any SQLite sidecars, and `.config.env.*` temporary files) and removes the directory only if it is then empty. Unrelated files in that directory, other environment variables, and all projects/logs are left in place.
 
 When run from inside the active `uv` tool environment, uninstall is scheduled to run after HashCode exits. The helper retries briefly if files are still in use. If it cannot complete, run `uv tool uninstall hashcode-cli` manually after closing HashCode; configuration cleanup only happens after a successful uninstall.
 
@@ -832,7 +863,7 @@ Then enter:
 | `hashcode` still exists after `hashcode uninstall` | Uninstall is deferred until the active HashCode process exits and retries if files are briefly locked. Exit all HashCode processes, wait a few seconds, then check `uv tool list`. If needed, run `uv tool uninstall hashcode-cli` manually; configuration is only purged after a successful uninstall. |
 | `Invalid GROQ_API_KEY` / `Invalid TAVILY_API_KEY` during setup | Keys must start with `gsk_` and `tvly-` respectively, contain no spaces, be at least 16 characters, and not be placeholders. Use real keys from the provider consoles; the value is never echoed. |
 | Missing or rejected API credentials when starting | Run `hashcode setup`, or check for an overriding project `.env` or environment variable. Precedence is explicit environment → project `.env` → user config. |
-| Configuration needs to be reset | Run `hashcode setup` again (updates only the selected keys atomically), or `hashcode uninstall --purge-config` after closing HashCode to remove HashCode-owned config/history. |
+| Configuration needs to be reset | Run `hashcode setup` again (updates only the selected keys atomically), or `hashcode uninstall --purge-config` after closing HashCode to remove HashCode-owned config/history/session files. |
 | Installer/update cannot reach PyPI or GitHub | Verify HTTPS access to `pypi.org` and `github.com` and proxy/firewall settings. HashCode ignores third-party `UV_INDEX*`/`UV_FIND_LINKS`/`UV_CONFIG_FILE` settings for its installs and always targets official PyPI; `HTTPS_PROXY`/`HTTP_PROXY` proxy variables are still honored by the tools. |
 | Repeated installation | Safe. The installer replaces the single `uv` tool environment and preserves configuration, PATH entries, and unrelated files. |
 | Installer fails while downloading `uv` | The SHA-256 checksum is verified against the published `.sha256` file and invalid/unavailable downloads are rejected before extraction or execution. Check the error, remove broken partial downloads (the installer uses a temporary directory), and rerun. |
@@ -1056,8 +1087,6 @@ Transient Groq provider failures are retried with exponential backoff by the LLM
 - Additional language formatters
 - Native pytest result parsing
 - MCP tool integration
-- Persistent checkpoints
-- Session resume support
 - Parallel project analysis
 - Git-aware change review
 

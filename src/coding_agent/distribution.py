@@ -10,11 +10,19 @@ import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from .paths import user_config_dir, user_env_file, user_json_config_file
+from .paths import SESSION_STORE_FILENAME, user_config_dir
 from .version import DISTRIBUTION_NAME, get_version
 
 OFFICIAL_INDEX = "https://pypi.org/simple"
-OWNED_CONFIG_FILES = ("config.env", "config.json", "history")
+OWNED_CONFIG_FILES = (
+    "config.env",
+    "config.json",
+    "history",
+    SESSION_STORE_FILENAME,
+    f"{SESSION_STORE_FILENAME}-journal",
+    f"{SESSION_STORE_FILENAME}-wal",
+    f"{SESSION_STORE_FILENAME}-shm",
+)
 _VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,63}$")
 _INDEX_ENV_VARS = (
     "UV_INDEX",
@@ -269,8 +277,7 @@ def is_uv_tool_installation(
 def owned_config_paths() -> list[Path]:
     """Return only the files HashCode itself owns in the config directory."""
     directory = user_config_dir()
-    paths = [user_env_file(), user_json_config_file()]
-    paths.append(directory / "history")
+    paths = [directory / name for name in OWNED_CONFIG_FILES]
     for path in sorted(directory.glob(".config.env.*")):
         if path.is_file():
             paths.append(path)
