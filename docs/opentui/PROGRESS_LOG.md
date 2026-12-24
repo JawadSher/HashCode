@@ -147,3 +147,60 @@ actually created and verified.
   ARM64 support is claimed.
 - **Next available task:** TASK-004 — Add Python presentation interface and
   legacy Rich adapter.
+
+## TASK-004 — Add Python presentation interface and legacy Rich adapter
+
+- **Status:** DONE
+- **Completion date:** 2026-12-24
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Added `src/coding_agent/presentation/`:
+  `base.py` defines the UI-agnostic `Presentation` protocol (render header/
+  user message/response/markdown/error, status, verification/task summary/
+  final report, tool activity, command palette, approval rendering, command
+  output, `StreamingDisplay` streaming protocol, and blocking
+  `request_input`/`request_approval` hooks), `ToolActivityEntry`/
+  `CommandPaletteEntry` TypedDicts, and a `ContextVar`-based accessor with
+  legacy default factory. `legacy.py` provides `LegacyRichPresentation`,
+  which delegates every method to the existing `coding_agent.ui` functions
+  (lazily imported) and mirrors `_chat_with_events` streaming (Rich
+  Live+Spinner visible path, activity-spinner fallback that drops chunks).
+  `__init__.py` re-exports the interface only and exposes the adapter
+  lazily via `__getattr__`. Ownership boundaries and thread-safety
+  expectations are documented in `base.py`. No graph/runtime/CLI/approval
+  code changed; approval decisions remain in `ApprovalManager`.
+- **Files changed/created:**
+  - `src/coding_agent/presentation/__init__.py`, `base.py`, `legacy.py` (new)
+  - `tests/test_presentation.py` (new, 18 tests: AST interface-purity,
+    fresh-interpreter purity, lazy adapter export, context accessor
+    isolation, delegation-equality for all render/status paths, streaming
+    fallback, `request_input` patch, approval approve/reject via injected
+    `input_fn`, fake-presenter protocol compliance)
+  - `docs/opentui/tasks/TASK-004.md`, `docs/opentui/TASK_BOARD.md`,
+    `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+    `docs/opentui/ARCHITECTURE.md`
+- **Tests executed:**
+  - `uv run python -m unittest tests.test_presentation -v` -> Ran 18 tests,
+    OK, exit 0
+  - `uv run python -m unittest tests.test_ui tests.test_permissions
+    tests.test_permission_engine` -> Ran 55 tests, OK, exit 0
+  - `uv run python -m unittest discover -s tests` -> Ran 545 tests in
+    109.404s, OK (skipped=2), exit 0 (baseline 527; +18 new, no regressions)
+- **Architecture decisions:** Interface and adapter live in separate modules
+  so the interface stays free of Rich/prompt_toolkit (the parent
+  `coding_agent/__init__` still eagerly builds the graph, so runtime purity
+  is enforced by loading `base.py` directly in a fresh interpreter).
+  Presenters resolve per execution context via a ContextVar: worker threads
+  do not inherit another thread's presenter, matching the future JSONL
+  bridge's worker-thread model. The legacy adapter is pure delegation — no
+  business logic duplicated; `request_approval` forwards to
+  `ApprovalManager` and `request_input` to `ui.prompts.prompt_input`.
+- **Known limitations / follow-ups:** Callers still use `coding_agent.ui`
+  directly; routing is TASK-005 (rendering/streaming), TASK-006
+  (input/approvals), TASK-007 (commands), TASK-008 (runtime lifecycle
+  events). Visible-path `StreamingDisplay.append` is only covered via the
+  non-terminal fallback until TASK-005/TASK-012 wiring. TASK-028/029/030
+  remain TODO with unmet dependencies; TASK-031 tracks genuine ARM64 CI
+  verification and no ARM64 support is claimed.
+- **Next available task:** TASK-005 — Route graph rendering and visible
+  streaming display through presentation (TASK-008 and TASK-009 are also
+  dependency-eligible after TASK-004).

@@ -4,7 +4,7 @@ This document separates the **verified current architecture** from the
 **target architecture**. Nothing under "Target architecture" is implemented
 unless it also appears under "Current implemented state".
 
-## Current implemented state (updated through TASK-003)
+## Current implemented state (updated through TASK-004)
 
 ### Runtime and entrypoint
 
@@ -57,6 +57,50 @@ unless it also appears under "Current implemented state".
 - Slash commands (`/help`, `/theme`, `/mode`, `/thinking`, `/activity`,
   `/tools`, `/status`, `/undo`, `/clear`, `/exit`) are handled inline inside
   the graph's `user_input` node.
+
+### Presentation boundary implemented by TASK-004
+
+- New package `src/coding_agent/presentation/` introduces the neutral
+  Python presentation boundary. It is not yet referenced by any caller;
+  graph/runtime/approval code still calls `coding_agent.ui` directly until
+  TASK-005 through TASK-008 route them through it.
+- `presentation/base.py` — the interface module. Imports no Rich or
+  prompt_toolkit (enforced by tests; `AgentState`/`ApprovalRequest`/
+  `ApprovalOutcome` are `TYPE_CHECKING`-only). Defines:
+  - `Presentation` (`@runtime_checkable` Protocol): `render_header`,
+    `begin_conversation`, `position_composer`, `clear`,
+    `render_user_message`, `render_response`, `render_markdown`,
+    `render_error`, `status`, `render_verification`, `render_task_summary`,
+    `render_final_report`, `render_tool_activity`,
+    `render_command_palette`, `render_approval`, `command_output`,
+    `streaming(title, visible)`, and blocking request hooks
+    `request_input` / `request_approval`.
+  - `StreamingDisplay` protocol (context manager with `append`/`update`)
+    for one streaming LLM call; visible content only, never private model
+    reasoning.
+  - `ToolActivityEntry` / `CommandPaletteEntry` TypedDicts.
+  - `ContextVar`-based accessor `get_presenter` / `set_presenter` /
+    `reset_presenter` with `default_presenter_factory`; per-context
+    resolution means a worker thread does not inherit another thread's
+    presenter. Thread-safety expectations for the future bridge worker
+    thread are documented in the module docstring.
+- `presentation/legacy.py` — `LegacyRichPresentation`, pure delegation to
+  the existing `coding_agent.ui` functions (all imports lazy, inside
+  methods). `streaming` reproduces `graph/nodes.py::_chat_with_events`:
+  visible terminal path uses Rich `Live`+`Spinner`+`Group`; otherwise it
+  wraps `ui.activity` and drops appended chunks, matching the current
+  fallback. `request_approval` delegates to
+  `ApprovalManager().prompt(request, input_fn=...)`; `request_input`
+  delegates to `ui.prompts.prompt_input`. No business logic is
+  duplicated.
+- `presentation/__init__.py` re-exports the interface only; the adapter is
+  exposed lazily via module `__getattr__` so importing the package does not
+  load terminal libraries.
+- `tests/test_presentation.py` (18 tests) enforces interface purity (AST
+  scan + fresh-interpreter load of `base.py`), lazy adapter export, context
+  accessor isolation, delegation-equality with direct UI calls for all
+  render/status paths, streaming fallback behavior, and approve/reject
+  delegation via injected input.
 
 ### Existing OpenTUI frontend (`ui/`)
 
