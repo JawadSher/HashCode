@@ -33,7 +33,8 @@ Rich interactive interface no longer used by the normal interactive launch.
 
 ### Excluded
 - New feature work beyond launch integration and necessary fixes.
-- Unverified Windows ARM64 support claims.
+- Unverified Windows ARM64 support claims; genuine ARM64 renderer verification
+  is tracked in TASK-031.
 
 ## Relevant Files
 - `src/coding_agent/cli.py`, launcher helper from TASK-028

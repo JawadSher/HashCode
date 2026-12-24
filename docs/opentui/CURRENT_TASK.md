@@ -2,43 +2,51 @@
 
 ## Active task
 
-None. TASK-001 is DONE and no task is currently IN_PROGRESS.
+None. TASK-003 is DONE and no task is currently IN_PROGRESS.
 
 Per the one-task execution rule, the next task must not begin until the user
-explicitly authorizes it (for example, "Start the next task" or "Start
-TASK-002").
+explicitly authorizes it (for example, "Start the next task" or
+"Start TASK-004").
 
 ## Next available task
 
-**TASK-002 — Establish supported OpenTUI runtime toolchain and renderer smoke
-test**
+**TASK-004 — Add Python presentation interface and legacy Rich adapter**
 
 - **Status:** TODO
 - **Dependencies:** TASK-001 (DONE).
-- **Objective:** Provision or identify a supported OpenTUI 0.9.19 runtime
-  (Bun >= 1.3.14 or Node >= 26.4.0), make the invocation reproducible from the
-  repository, and add a real renderer smoke test that runs and exits cleanly.
-- **Scope:** `ui/` runtime scripts/configuration and a renderer smoke test;
-  document exact runtime/version evidence. Do not bundle runtime in the Python
-  wheel yet (TASK-028) and do not switch the default `hashcode` entrypoint
-  (TASK-030).
-- **Relevant files:** `docs/opentui/tasks/TASK-002.md`,
-  `docs/opentui/AUDIT.md`, `ui/package.json`, `ui/package-lock.json`,
-  `ui/tsconfig.json`, `ui/src/main.tsx`, installed OpenTUI package types/APIs.
-- **Acceptance criteria:** supported runtime version recorded; actual OpenTUI
-  renderer smoke test passes (or task marked BLOCKED with exact evidence if a
-  supported runtime cannot be provisioned); `npx tsc --noEmit` and
-  `npx vitest run` still pass; no default CLI change.
-- **Known issues:** local machine currently has Node v20.19.6 and no `bun`;
-  installed `@opentui/core` 0.9.19 requires `bun >=1.3.14` or `node >=26.4.0`.
-  Renderer startup was not verified in TASK-001. If a supported runtime cannot
-  be obtained, record exact attempted commands and mark TASK-002 BLOCKED rather
-  than claiming success.
-- **Exact next action:** wait for user authorization, then set TASK-002
+- **Objective:** Introduce an explicit Python presentation boundary
+  (render/report/status/streaming/tool/approval/request methods) with a legacy
+  Rich/prompt_toolkit adapter so graph/runtime code can stop hardcoding terminal
+  behavior.
+- **Scope:** new `src/coding_agent/presentation/` interface + legacy adapter
+  and tests; no caller refactors (TASK-005/006/007/008), no JSONL bridge
+  (TASK-010+), no behavior changes.
+- **Relevant files:** `docs/opentui/tasks/TASK-004.md`,
+  `src/coding_agent/presentation/*` (new), `src/coding_agent/ui/*`,
+  `src/coding_agent/graph/nodes.py`, `permissions/approval.py`, `cli.py`
+  (inspection only), new tests under `tests/`.
+- **Acceptance criteria:** interface imports no Rich/prompt_toolkit; legacy
+  adapter delegates with identical output/request behavior; focused tests cover
+  rendering/status/streaming/approval delegation; no graph/runtime behavior
+  changes; existing UI/approval tests pass.
+- **Known issues / notes:** Protocol v1 is now implemented and documented in
+  `ui/src/protocol.ts` and `docs/opentui/ARCHITECTURE.md`. `TASK-016`/`TASK-017`
+  are also dependency-eligible after TASK-003 but the next roadmap task in
+  order is TASK-004. TASK-028/029/030 remain blocked by their listed
+  dependencies; genuine Windows ARM64 verification is future task TASK-031 and
+  no ARM64 support is claimed.
+- **Exact next action:** wait for user authorization, then set TASK-004
   `IN_PROGRESS` in `TASK_BOARD.md` and this file and begin its specified work.
 
-## Completed in the initial session
+## Completed recently
 
-- TASK-001: audit completed and recorded in `docs/opentui/AUDIT.md`; baseline
-  checks recorded (Python: 527 tests OK, 2 skipped; frontend typecheck passed;
-  Vitest: 3 tests passed). All documentation is uncommitted.
+- TASK-003: hardened JSONL protocol v1 schema/validators/framing in
+  `ui/src/protocol.ts`, added 14 protocol tests, documented contract in
+  `ARCHITECTURE.md`; `npx tsc --noEmit` exit 0; `npx vitest run` 2 files,
+  17 tests passed. Reducer state expansion remains TASK-017; Python mirror
+  remains TASK-010.
+- TASK-002: provisioned pinned Bun 1.5.0 via `ui/scripts/ensure-bun.ps1`,
+  added `ui/scripts/smoke-renderer.tsx` and `bun run smoke`, verified real
+  in-memory OpenTUI renderer renders and exits cleanly; `tsc --noEmit` and
+  Vitest pass; docs updated. No Python or default CLI changes.
+- TASK-001: audit and baseline in `docs/opentui/AUDIT.md`.

@@ -67,8 +67,8 @@ Tasks start only on an explicit user instruction such as
 dependencies are `DONE`, set the task to `IN_PROGRESS`, update
 `CURRENT_TASK.md`, then implement only that task.
 
-The next eligible task is `TASK-002` when TASK-001 is `DONE` (see
-`CURRENT_TASK.md` for the current state).
+The next eligible task is identified in `CURRENT_TASK.md` (currently TASK-003
+while it remains TODO; see `CURRENT_TASK.md` for the authoritative state).
 
 ## Non-negotiable constraints
 

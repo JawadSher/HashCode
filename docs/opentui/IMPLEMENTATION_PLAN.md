@@ -79,7 +79,7 @@ and a real state-driven shell.
 Outcome: every required UI component is implemented and connected to real
 backend events and commands; no static mock data remains.
 
-## Phase F — Testing, packaging, and CLI migration (TASK-027 to TASK-030)
+## Phase F — Testing, packaging, and CLI migration (TASK-027 to TASK-031)
 
 | Task | Title | Depends on |
 |---|---|---|
@@ -87,10 +87,13 @@ backend events and commands; no static mock data remains.
 | TASK-028 | Bundle OpenTUI runtime and update packaging/installer for Windows | TASK-002, TASK-026 |
 | TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | TASK-015, TASK-026, TASK-027, TASK-028 |
 | TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | TASK-029 |
+| TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | TASK-002, TASK-026, TASK-027 |
 
 Outcome: installed HashCode launches OpenTUI on supported Windows targets;
 legacy setup/update/uninstall/session commands remain on the Python CLI; any
-Windows ARM64 limitation is documented honestly.
+Windows ARM64 limitation is documented honestly. ARM64 renderer support must not
+be claimed until TASK-031 records a pass on a genuine native Windows ARM64
+runner.
 
 ## Roadmap category coverage
 
@@ -118,5 +121,5 @@ Windows ARM64 limitation is documented honestly.
 | 20. Cancellation and shutdown | TASK-013, TASK-026 |
 | 21. Theme system | TASK-018 |
 | 22. CLI integration | TASK-030 |
-| 23. Runtime and Windows compatibility | TASK-002, TASK-028, TASK-029 |
-| 24. Testing and stabilization | TASK-015, TASK-027, TASK-029 |
+| 23. Runtime and Windows compatibility | TASK-002, TASK-028, TASK-029, TASK-031 |
+| 24. Testing and stabilization | TASK-015, TASK-027, TASK-029, TASK-031 |

@@ -34,7 +34,8 @@ runtime/packaging strategy before switching the default CLI.
 - Create packaging tests (wheel contents, asset discovery with temp installs,
   installer command construction) and update docs with supported platforms,
   Windows x64 evidence, and Windows ARM64 status (do not claim unverified ARM64
-  support).
+  support; genuine ARM64 renderer verification is tracked separately in
+  TASK-031).
 - If runtime/network constraints prevent actual installation/verification, mark
   task BLOCKED with exact commands/evidence and remaining steps.
 
@@ -68,7 +69,8 @@ runtime/packaging strategy before switching the default CLI.
 - [ ] Setup/update/uninstall remain functional and existing tests pass; new
       packaging tests verify asset discovery/install behavior.
 - [ ] Windows x64 is supported/verified as far as environment permits; ARM64
-      status is accurate and honestly documented.
+      status is accurate and honestly documented, with no ARM64 support claim
+      until TASK-031 passes on a genuine Windows ARM64 runner.
 - [ ] Default `hashcode` CLI remains unchanged until TASK-030.
 
 ## Testing Requirements

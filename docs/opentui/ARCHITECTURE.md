@@ -4,7 +4,7 @@ This document separates the **verified current architecture** from the
 **target architecture**. Nothing under "Target architecture" is implemented
 unless it also appears under "Current implemented state".
 
-## Current implemented state (as of TASK-001)
+## Current implemented state (updated through TASK-003)
 
 ### Runtime and entrypoint
 
@@ -66,18 +66,22 @@ unless it also appears under "Current implemented state".
   message list from local initial state, uncontrolled `textarea`, status bar.
   It has no backend process, no event subscription, no command submission, no
   theme module, and no keyboard handlers beyond defaults. Colors are inline.
-- `ui/src/protocol.ts` defines protocol version `1`, a small `BackendEvent`
-  union, `FrontendCommand` union, `Envelope<T>` as
-  `{ version, sequence, payload }`, plus minimal `decodeLine`/`encodeLine`.
-  There are no correlation IDs and no per-payload runtime validation.
-- `ui/src/state.ts` defines `AppState` and `applyEvent`; it handles messages by
-  stable ID, ignores duplicate/older sequence numbers, appends assistant
-  deltas, and updates basic status/error fields. It lacks tool activity,
-  approval request/choice state, sessions, themes, command results, and final
-  reports.
-- `ui/src/state.test.ts` contains 3 passing reducer tests.
-- `ui/package.json` scripts require Bun (`bun src/main.tsx`) for dev/start.
-  There is no OpenTUI testing-library test configuration yet.
+- `ui/src/protocol.ts` implements the hardened JSONL protocol version 1
+  (schema, strict validation, framing helpers, message/correlation ids) — see
+  the protocol contract below. `ui/src/protocol.test.ts` covers schema,
+  round-trip, framing, malformed input, correlation, and sequence ordering.
+- `ui/src/state.ts` still defines the minimal `AppState`/`applyEvent` reducer;
+  it handles messages by stable ID, ignores duplicate/older sequence numbers,
+  appends assistant deltas, and updates basic status/error fields. It remains
+  compile-compatible with the expanded protocol schema but does not yet store
+  tool activities, approval requests/choices, sessions, themes, command
+  results, or final reports (planned in TASK-017).
+- `ui/src/state.test.ts` contains 3 passing reducer tests; the protocol suite
+  adds 14 passing tests (17 frontend tests total at TASK-003).
+- `ui/package.json` scripts use Bun (`bun src/main.tsx`) for dev/start and now
+  include `smoke` (`bun scripts/smoke-renderer.tsx`) and `typecheck`.
+  `ui/scripts/ensure-bun.ps1` provisions the pinned Bun runtime. Headless
+  renderer tests can use `@opentui/react/test-utils` (`testRender`).
 
 ### Runtime baseline verified by TASK-001
 
@@ -87,11 +91,92 @@ unless it also appears under "Current implemented state".
   `engines.node >=26.4.0`; optional native packages include
   `@opentui/core-win32-x64` and `@opentui/core-win32-arm64`.
 - The local Node 20 runtime is unsupported for OpenTUI 0.9.19; no renderer
-  startup was verified. TypeScript checking and pure Vitest reducer tests run
-  successfully on the installed toolchain.
+  startup was verified during TASK-001. TypeScript checking and pure Vitest
+  reducer tests run successfully on the installed toolchain.
 - Existing assessment (`docs/opentui-migration-assessment.md`) records that
   Windows ARM64 Core validation is not documented as passing and that the
   installer/wheel currently bundles no JS runtime or native OpenTUI assets.
+
+### Supported runtime provisioned by TASK-002
+
+- Pinned dev/test runtime: Bun `1.5.0` (x64 ZIP SHA256 verified), installed by
+  `ui/scripts/ensure-bun.ps1` to a per-user directory
+  (`%LOCALAPPDATA%\hashcode-dev-tools\bun-1.5.0\bun.exe` on this host);
+  the script defines the x64 and ARM64 Windows assets with SHA256 checksums.
+  On this Windows 11 x64 host the script returned the existing verified binary.
+- `bun --version` -> `1.5.0`.
+- `cd ui; bun run smoke` runs `scripts/smoke-renderer.tsx` using the official
+  `@opentui/react/test-utils` `testRender` in-memory native renderer; it
+  rendered the expected frame and exited 0 (`OpenTUI renderer smoke PASS`).
+- `cd ui; npx tsc --noEmit` -> exit 0; `cd ui; npx vitest run` -> 3 tests pass
+  (unchanged reducer tests). Node 20 remains sufficient for typecheck/Vitest,
+  but renderer execution requires Bun (or Node >= 26.4.0 with ESM/FFI).
+- Windows ARM64 native renderer execution is still not validated on this x64
+  host; genuine ARM64 CI verification is tracked as future task TASK-031, and
+  no ARM64 support is claimed until it passes. Runtime bundling into the Python
+  wheel/installer remains TASK-028 (dependency TASK-002 now satisfied), and
+  installed-distribution validation remains TASK-029. The default `hashcode` CLI
+  is still unchanged.
+
+### JSONL protocol contract implemented by TASK-003
+
+Authoritative TypeScript implementation: `ui/src/protocol.ts`. Python backend
+and transport tasks must mirror this contract.
+
+- **Envelope:** `{ version: 1, sequence, messageId, correlationId?, payload }`.
+  - `version` must be numeric `1`.
+  - `sequence` must be a non-negative safe integer; where a previous sequence
+    is supplied (`lastSequence` / `validateSequence`), it must be strictly
+    greater. Reducers/transports also enforce ordering across frames.
+  - `messageId` must be a non-empty string, unique per writer stream.
+  - `correlationId`, when present, must be a non-empty string. It is required
+    for frontend `approval_response` (references the `approval_required`
+    envelope `messageId`) and backend response events `command_result`,
+    `session_list`, `session_deleted`, and `shutdown_ack` (references the
+    request `messageId`). Optional on other events.
+- **Backend events (`BackendEvent`):**
+  - `hello`: `sessionId`, `cwd`, `model`, `provider`, `mode`, optional `theme`,
+    optional `themes: string[]`.
+  - Conversation: `user_message {id,text}`, `assistant_start {id}`,
+    `assistant_delta {id,text}`, `assistant_end {id}`.
+  - Tool lifecycle: `tool_start {id,name,summary,target?}`,
+    `tool_update {id,summary}`, `tool_end {id,summary,success,outcome?}`
+    where `outcome` is `completed|failed|denied|blocked|cancelled`.
+  - Approvals: `approval_required {id,prompt,choices,stage?,tool?,target?,reason?,preview?,diff?,deletionChallenge?}`
+    where `choices` is a non-empty subset of `once|session|reject` and
+    `deletionChallenge` is `{kind: file|folder|project, expectedText, prompt?}`;
+    `approval_resolved {id,choice,status: approved|rejected|cancelled, message?}`.
+  - Lifecycle: `status {status: idle|thinking|responding|tool|approval|error|cancelled, detail?}`,
+    `cancelled {reason?}`, `error {message, code?, detail?}`,
+    `final_report {id, summary, details?, success}`, `shutdown_ack {reason?}`.
+  - Sessions/themes: `session_updated {sessionId}`,
+    `session_list {sessions: SessionInfo[]}`,
+    `session_deleted {sessionId, message?}`,
+    `theme_updated {theme, themes?}`. `SessionInfo` has required `id` and
+    optional `active`, `cwd`, `title`, `updatedAt`, `messageCount`.
+  - Commands: `command_result {name, success, output?, error?, exit?, clear?}`.
+- **Frontend commands (`FrontendCommand`):**
+  - `send_message {text}` (non-empty text).
+  - `approval_response {id, choice, confirmation?, reason?}` (requires
+    envelope `correlationId`).
+  - `cancel {reason?}`.
+  - `command {name, argument?}` where `name` matches `^[a-z][a-z0-9_-]*$`.
+  - Session operations: `list_sessions`, `new_session`,
+    `resume_session {sessionId}`, `delete_session {sessionId}`.
+  - `shutdown {reason?}`.
+- **Framing/helpers:** `encodeLine`/`encodeBackendEvent`/`encodeFrontendCommand`
+  validate and emit exactly one newline-terminated JSON object (raw CR/LF in
+  fields is JSON-escaped) and throw `ProtocolValidationError` on invalid
+  input; `decodeLine`/`parseProtocolLine` never throw on malformed JSON or
+  invalid payloads; `decodeBackendEventLine`/`decodeFrontendCommandLine`
+  validate the expected direction. `validateBackendEvent`,
+  `validateFrontendCommand`, `validatePayload`, `validateEnvelope`, and
+  `validateSequence` return `ValidationResult` objects for transport/reducer
+  use. Unknown payload types, wrong versions, invalid sequences, missing
+  required fields, invalid enums/arrays, and missing required correlation ids
+  are rejected.
+- This protocol is independent of `events.jsonl`; the audit log is not part of
+  the UI transport schema.
 
 ## Target architecture (NOT yet implemented)
 

@@ -9,8 +9,8 @@ instruction.
 | Task ID | Task | Phase | Depends on | Status |
 |---|---|---|---|---|
 | TASK-001 | Audit UI coupling, architecture, and runtime baseline | A | none | DONE |
-| TASK-002 | Establish supported OpenTUI runtime toolchain and renderer smoke test | A | TASK-001 | TODO |
-| TASK-003 | Harden JSONL protocol schema, validation, correlation IDs, and framing tests | B | TASK-001 | TODO |
+| TASK-002 | Establish supported OpenTUI runtime toolchain and renderer smoke test | A | TASK-001 | DONE |
+| TASK-003 | Harden JSONL protocol schema, validation, correlation IDs, and framing tests | B | TASK-001 | DONE |
 | TASK-004 | Add Python presentation interface and legacy Rich adapter | B | TASK-001 | TODO |
 | TASK-005 | Route graph rendering and visible streaming display through presentation | B | TASK-004 | TODO |
 | TASK-006 | Route interactive input, approvals, and confirmations through a request broker | B | TASK-004, TASK-005 | TODO |
@@ -38,3 +38,4 @@ instruction.
 | TASK-028 | Bundle OpenTUI runtime and update packaging/installer for Windows | F | TASK-002, TASK-026 | TODO |
 | TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | F | TASK-015, TASK-026, TASK-027, TASK-028 | TODO |
 | TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | F | TASK-029 | TODO |
+| TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | TODO |

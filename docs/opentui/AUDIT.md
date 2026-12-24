@@ -28,6 +28,24 @@ Observed runtime limits:
   provisions neither a JS runtime nor frontend/native UI assets. Those claims
   remain constraints until TASK-002/TASK-028 verify or resolve them.
 
+### Update after TASK-002 (2026-12-24)
+
+The local runtime blocker above was resolved for Windows x64 development:
+
+- Pinned Bun `1.5.0` is provisioned by `ui/scripts/ensure-bun.ps1` (SHA256
+  verified download; per-user/local dir; supports Windows x64 and ARM64 asset
+  metadata). On the audit host it installed to
+  `C:\Users\jawad\AppData\Local\hashcode-dev-tools\bun-1.5.0\bun.exe` and
+  reported `1.5.0`.
+- A real in-memory OpenTUI renderer smoke check was added at
+  `ui/scripts/smoke-renderer.tsx` (run via `cd ui; bun run smoke`) using
+  `@opentui/react/test-utils` `testRender`; it rendered the expected frame,
+  printed `OpenTUI renderer smoke PASS`, and exited 0.
+- Typecheck and Vitest remained passing after including `scripts/` in
+  `ui/tsconfig.json`.
+- Windows ARM64 renderer execution is still unverified on this x64 host, and
+  Python wheel/installer runtime packaging remains unresolved in TASK-028.
+
 ## 2. Current architecture summary
 
 - Entrypoint: `pyproject.toml` maps `hashcode` and `coding-agent` to
@@ -144,9 +162,11 @@ Additional graph/CLI coupling notes:
 - OpenTUI 0.9.19 package engines: Bun `>=1.3.14`, Node `>=26.4.0`.
 - Optional native packages include Windows x64 (`@opentui/core-win32-x64`) and
   Windows ARM64 (`@opentui/core-win32-arm64`).
-- Current environment: Windows, Node 20.19.6, no Bun. Therefore:
+- Current environment at audit time: Windows, Node 20.19.6, no Bun. Therefore:
   - TypeScript typecheck and pure Vitest reducer tests are verified.
-  - Actual renderer startup/render behavior is not verified yet.
+  - Actual renderer startup/render behavior was not verified at TASK-001; it
+    was subsequently verified on Windows x64 with Bun 1.5.0 in TASK-002 (see
+    update above). Windows ARM64 execution remains unverified.
 - Existing assessment facts to re-verify in TASK-002/028/029:
   - Official docs accept Bun 1.3.14+ or Node 26.4+; Windows ARM64 native Core
     requires Bun 1.4+ per the assessment and ARM64 acceptance is not reported.

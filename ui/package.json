@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "bun --watch src/main.tsx",
     "start": "bun src/main.tsx",
+    "smoke": "bun scripts/smoke-renderer.tsx",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

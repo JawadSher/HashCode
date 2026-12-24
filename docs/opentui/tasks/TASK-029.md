@@ -61,7 +61,9 @@ the final evidence gate before switching the default entrypoint.
 - [ ] Fake-LLM E2E verifies real backend graph/permission/approval/undo/session
       paths and clean shutdown.
 - [ ] No terminal corruption or orphaned backend/frontend processes after exit.
-- [ ] Known Windows/ARM64/runtime limitations are documented accurately.
+- [ ] Known Windows/ARM64/runtime limitations are documented accurately; no
+      ARM64 support is claimed unless TASK-031 has passed on a genuine Windows
+      ARM64 runner.
 - [ ] Default CLI is still unchanged.
 
 ## Testing Requirements
