@@ -338,3 +338,73 @@ actually created and verified.
 - **Next available task:** TASK-007 — Extract slash command execution service
   preserving existing commands (TASK-008, TASK-009, and TASK-010 are also
   dependency-eligible now that TASK-004/005/006 are DONE).
+
+## TASK-007 - Extract slash command execution service preserving existing commands
+
+- **Status:** DONE
+- **Completion date:** 2026-12-25
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Added `src/coding_agent/runtime/commands.py` as the single
+  owner of slash-command metadata, parsing, help text, and dispatch
+  (`COMMANDS`, `Command`, `parse_command`, `command_help`, `CommandService`,
+  `execute_command`, `undo_session_changes`, confirmation helpers). Added
+  structured `CommandOutput`/`CommandEvent`/`CommandResult` outcomes
+  (`handled`, `command`, `argument`, `should_exit`/`should_continue`, outputs,
+  events, theme, mode, cleared, activity_enabled, undo_status). Preserved
+  every command (`/help`, `/theme`, `/mode`, `/thinking`, `/activity`,
+  `/tools`, `/status`, `/undo`, `/clear`, `/exit` plus `quit`/`q` and bare
+  aliases), exact messages/styles, invalid theme/mode handling, theme
+  selection persistence through `ThemeManager.select` + presenter theme
+  application, prompt mode updates through `set_mode`, activity toggling via
+  the presenter, clear via `presenter.clear()`, and `/undo` through the typed
+  `request_undo_confirmation` hook plus existing `ChangeJournal.rollback`,
+  `state.change_summary`, and `rollback_cancelled`/`rollback` audit events
+  with `source="slash_command"`. No Rich/terminal/JSONL access in the service.
+- **Node/UI refactor:** `nodes.user_input` now builds a `CommandService` using
+  the active presenter and existing module seams (`theme_manager`, `THEMES`,
+  `set_mode`, `emit_event`, `_undo_confirmation_answer`) and delegates each
+  non-blank input line; EOF, blank-line skipping, normal-request fallthrough
+  into run setup, exit returns, and no `reset_events` on command-only input
+  are unchanged. Kept `nodes._undo_session_changes` and
+  `nodes._undo_confirmation_answer` compatibility seams; removed the inline
+  command block and duplicate undo rendering helpers from `nodes.py`.
+  `ui/prompts.py` now reuses command metadata/parser/help from
+  `runtime.commands` while keeping prompt_toolkit completion, prompt mode
+  override globals, and its existing re-exports intact.
+- **Files changed/created:**
+  - `src/coding_agent/runtime/commands.py` (new)
+  - `tests/test_commands.py` (new)
+  - `src/coding_agent/graph/nodes.py`
+  - `src/coding_agent/ui/prompts.py`
+  - `src/coding_agent/presentation/base.py` (ownership docstring only)
+  - `docs/opentui/tasks/TASK-007.md`, `docs/opentui/TASK_BOARD.md`,
+    `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+    `docs/opentui/ARCHITECTURE.md`
+- **Tests executed:**
+  - `uv run python -m unittest tests.test_commands -v` -> 15 tests, OK
+    (includes fake presenter integration through `nodes.user_input` and a
+    real `RequestBroker` worker-thread `/undo` confirmation).
+  - `uv run python -m unittest tests.test_ui tests.test_undo_command
+    tests.test_presentation tests.test_agent_modes tests.test_cli_loop
+    tests.test_conversation_routing tests.test_commands
+    tests.test_task_state_reset tests.test_workflow_outcomes
+    tests.test_permission_engine tests.test_permissions` -> Ran 216 tests in
+    19.109s, OK, exit 0.
+  - `uv run python -m unittest discover -s tests` -> Ran 594 tests in 124.337s,
+    OK (skipped=2), exit 0 (baseline 579; +15 new tests, no regressions).
+- **Architecture decisions:** Slash-command semantics now live in
+  `runtime/commands.py`, shared by legacy and future backend presenters; all
+  visible output and side effects go through `Presentation` (including typed
+  undo confirmation), and structured results let a backend adapter observe
+  outputs/theme/mode/clear/exit/undo/activity without terminal access.
+  Python still owns command validation, state transitions, theme persistence,
+  prompt mode overrides, and `ChangeJournal` undo. `ui/prompts.py` only keeps
+  prompt/completion/theme-prompt UI and reuses the service's command
+  definitions.
+- **Known limitations / follow-ups:** JSONL transport/correlation and backend
+  command event emission remain TASK-010/TASK-011; runtime tool lifecycle
+  events remain TASK-008; session operations extraction remains TASK-009;
+  TASK-028/029/030 remain TODO with unmet dependencies; genuine Windows ARM64
+  verification is tracked by TASK-031 and no ARM64 support is claimed.
+- **Next available task:** None until explicit user authorization; TASK-008,
+  TASK-009, and TASK-010 are dependency-eligible after TASK-004/005/006/007.

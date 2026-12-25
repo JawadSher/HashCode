@@ -1,19 +1,21 @@
-"""Interactive input, framed prompt, and slash-command parsing.
+"""Interactive input, framed prompt, and slash-command completion/help.
 
 The prompt mirrors opencode's composer: a ``┃`` left rail with the active
 agent and model, a placeholder on the empty line, a muted hint row, and slash
-command completion. Non-TTY sessions keep a plain ``input()`` fallback.
+command completion. Slash-command metadata, parsing, and help are shared from
+``coding_agent.runtime.commands``. Non-TTY sessions keep a plain ``input()``
+fallback.
 """
 
 import builtins
 import sys
-from dataclasses import dataclass
 
 from rich.text import Text
 
 from .console import console
 from .components import COMPOSER_INPUT_ROWS
 from ..config import GROQ_MODEL, PERMISSION_MODE
+from ..runtime.commands import COMMANDS, Command, command_help, parse_command
 from .theme_manager import theme_manager
 
 try:
@@ -84,18 +86,6 @@ _mode_overridden = False
 _palette_draft: tuple[str, int] | None = None
 _EMPTY_LABELS = {"", "›"}
 
-COMMANDS = (
-    "/help",
-    "/theme",
-    "/mode",
-    "/thinking",
-    "/activity",
-    "/status",
-    "/tools",
-    "/undo",
-    "/clear",
-    "/exit",
-)
 _COMMAND_CATEGORIES = {
     "/help": "General",
     "/theme": "Appearance",
@@ -707,36 +697,3 @@ def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
     finally:
         global _palette_draft
         _palette_draft = None
-
-
-@dataclass(frozen=True)
-class Command:
-    name: str
-    argument: str = ""
-
-
-def parse_command(value: str):
-    text = value.strip()
-    if not text.startswith("/"):
-        return None
-    parts = text[1:].split(maxsplit=1)
-    return Command(
-        parts[0].lower() if parts else "", parts[1].strip() if len(parts) > 1 else ""
-    )
-
-
-def command_help() -> str:
-    return (
-        "Ctrl+P  search commands; Esc restores the current draft\n"
-        "Shift+Enter  add a new line (Ctrl+J and Alt+Enter work too)\n"
-        "/help      show this command list\n"
-        "/theme     list themes, or switch with /theme <name>\n"
-        "/mode      show mode, or switch build | plan | explore | review\n"
-        "/thinking  alias for safe /activity details\n"
-        "/activity  show or hide observable tool activity\n"
-        "/tools     alias for /activity\n"
-        "/status    show the current session state\n"
-        "/undo      undo this session's tracked changes\n"
-        "/clear     clear the terminal\n"
-        "/exit      leave HashCode"
-    )

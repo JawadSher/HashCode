@@ -18,9 +18,9 @@ whatever presents output to the user.
   protocol events and blocking on correlated frontend responses.
 - **Business logic stays in its owners**: approval decisions live in
   :mod:`coding_agent.permissions.approval`, permission classification in
-  :mod:`coding_agent.permissions.engine`, command semantics in the graph
-  nodes (command service comes later), and session/undo behavior in the
-  runtime. Presentation implementations only render, collect input, or
+  :mod:`coding_agent.permissions.engine`, command semantics in
+  :mod:`coding_agent.runtime.commands` (invoked by the graph's `user_input`
+  node), and session/undo behavior in the runtime. Presentation implementations only render, collect input, or
   emit transport events; they never decide, validate, or record approvals.
 
 Thread-safety expectations

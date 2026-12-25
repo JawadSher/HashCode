@@ -43,6 +43,12 @@ from ..permissions import (
     is_secret_path,
 )
 from ..runtime.agent_loop import AgentLoopStatus, run_agent_loop
+from ..runtime.commands import (
+    CommandService,
+    request_undo_confirmation,
+    undo_confirmation_prompt,
+    undo_session_changes,
+)
 from ..runtime.evidence import EvidenceStore
 from ..state import (
     AgentLoopOutcome,
@@ -61,13 +67,10 @@ from ..presentation import get_presenter
 from ..presentation.requests import (
     ComposerInputRequest,
     RunApprovalRequest,
-    UndoConfirmationRequest,
 )
 from ..ui.prompts import (
-    command_help,
     get_mode as get_prompt_mode,
     has_mode_override as has_prompt_mode_override,
-    parse_command,
     prompt_input,
     set_mode,
 )
@@ -122,25 +125,13 @@ def _run_approval_answer(presenter) -> str:
 
 def _undo_confirmation_answer(presenter, change_count: int) -> str:
     """Return the raw undo-confirmation answer through the presenter contract."""
-    prompt = (
-        f"\nUndo {change_count} tracked change(s) from this session?  yes / no: "
-    )
+    prompt = undo_confirmation_prompt(change_count)
     if prompt_input is not _UI_PROMPT_INPUT:
         try:
             return prompt_input(prompt, kind="approval")
         except EOFError:
             return ""
-    result = presenter.request_undo_confirmation(
-        UndoConfirmationRequest(
-            prompt=prompt,
-            change_count=change_count,
-            kind="approval",
-            choices=("yes", "no"),
-        )
-    )
-    if result.eof or result.cancelled:
-        return ""
-    return result.answer or ""
+    return request_undo_confirmation(presenter, change_count)
 
 
 def _context_budget() -> int:
@@ -373,6 +364,14 @@ def user_input(state: AgentState) -> AgentState:
     model, provider, and reasoning effort.
     """
     presenter = get_presenter()
+    command_service = CommandService(
+        presenter=presenter,
+        theme_manager=theme_manager,
+        themes=THEMES,
+        set_mode=set_mode,
+        emit_event=emit_event,
+        undo_confirmation=_undo_confirmation_answer,
+    )
     while True:
         presenter.position_composer()
         text, input_closed = _composer_input_text(presenter)
@@ -385,70 +384,11 @@ def user_input(state: AgentState) -> AgentState:
 
         if not request:
             continue
-        if request.lower() in {"exit", "quit", "q"}:
-            request = "/exit"
-        command = parse_command(request)
-        if command is None:
+        result = command_service.execute(state, request)
+        if not result.handled:
             break
-        if command.name in {"exit", "quit", "q"}:
-            state.user_request = ""
-            state.execution_status = "exited"
-            presenter.command_output("Goodbye.", style="muted")
+        if result.should_exit:
             return state
-        if command.name == "help":
-            presenter.command_output(command_help())
-        elif command.name == "theme":
-            if not command.argument:
-                for name, definition in THEMES.items():
-                    presenter.command_output(
-                        f"{name}: {definition.description}"
-                    )
-            elif theme_manager.select(command.argument):
-                presenter.apply_theme(theme_manager.name)
-                presenter.command_output(f"Theme set to {theme_manager.name}.")
-            else:
-                presenter.command_output(
-                    f"Unknown theme '{command.argument}'. Available: {', '.join(THEMES)}"
-                )
-        elif command.name == "mode":
-            if not command.argument:
-                presenter.command_output(f"Agent mode: {state.agent_mode}")
-            else:
-                mode = normalize_mode(command.argument)
-                if mode != command.argument.lower():
-                    presenter.command_output(
-                        "Unknown mode. Choose build, plan, explore, or review."
-                    )
-                else:
-                    state.agent_mode = mode
-                    set_mode(mode)
-                    presenter.command_output(f"Agent mode set to {mode}.")
-        elif command.name == "thinking":
-            presenter.command_output(
-                "Private model reasoning is hidden. Showing observable tool activity instead.",
-                style="muted",
-            )
-            presenter.toggle_tool_activity(command.argument)
-        elif command.name in {"activity", "tools"}:
-            presenter.toggle_tool_activity(command.argument)
-        elif command.name == "status":
-            presenter.command_output(
-                f"Ready · mode: {state.agent_mode} · theme: {theme_manager.name}"
-            )
-        elif command.name == "undo":
-            _undo_session_changes(state)
-        elif command.name == "clear":
-            presenter.clear()
-        else:
-            presenter.command_output(
-                f"Unknown command '/{command.name}'. Type /help for available commands."
-            )
-
-    if request.lower() in {"exit", "quit", "q"}:
-        presenter.command_output("Goodbye.", style="muted")
-        state.user_request = ""
-        state.execution_status = "exited"
-        return state
 
     # Start a fresh run segment only after a real task is entered. reset_events
     # appends a run marker and never truncates prior tasks or concurrent runs.
@@ -2714,84 +2654,14 @@ def validate_changes(state: AgentState) -> AgentState:
     return state
 
 
-def _print_undo_result(result: dict[str, Any]) -> None:
-    """Render a concise summary of a session undo attempt."""
-    restored = list(result.get("restored") or [])
-    deleted = list(result.get("deleted") or [])
-    skipped = list(result.get("skipped") or [])
-    conflicts = list(result.get("conflicts") or [])
-    errors = list(result.get("errors") or [])
-    counts = (
-        f"restored {len(restored)}, removed {len(deleted)}"
-        + (f", skipped {len(skipped)}" if skipped else "")
-    )
-    presenter = get_presenter()
-    if result.get("success"):
-        presenter.command_output(f"Undo complete: {counts}.", style="success")
-        return
-    presenter.command_output(
-        f"Undo incomplete ({counts}); conflicting paths were preserved instead "
-        "of being overwritten.",
-        style="warning",
-    )
-    for conflict in conflicts[:10]:
-        presenter.command_output(
-            f"  conflict: {conflict.get('path')} ({conflict.get('reason')})",
-            style="warning",
-        )
-    for error in errors[:10]:
-        presenter.command_output(
-            f"  error: {error.get('path')} ({error.get('error')})",
-            style="error",
-        )
-
-
 def _undo_session_changes(state: AgentState) -> None:
-    """Confirm and roll back the session's tracked changes from ``/undo``."""
-    journal = state.change_journal
-    presenter = get_presenter()
-    if not isinstance(journal, ChangeJournal) or not journal.changes:
-        presenter.command_output(
-            "Nothing to undo; no tracked changes remain in this session.",
-            style="muted",
-        )
-        return
-
-    changes = list(journal.changes)
-    presenter.command_output(
-        f"Tracked changes in this session ({len(changes)}):", style="muted"
+    """Compatibility wrapper for the extracted ``/undo`` command handler."""
+    undo_session_changes(
+        state,
+        presenter=get_presenter(),
+        confirmation=_undo_confirmation_answer,
+        emit=emit_event,
     )
-    presenter = get_presenter()
-    for change in reversed(changes[-10:]):
-        presenter.command_output(f"  {change.action}  {change.path}", style="muted")
-    if len(changes) > 10:
-        presenter.command_output(f"  ... and {len(changes) - 10} more", style="muted")
-
-    answer = _undo_confirmation_answer(presenter, len(changes)).strip().lower()
-    if answer not in {"y", "yes"}:
-        presenter.command_output(
-            "Undo cancelled; no files were changed.", style="muted"
-        )
-        emit_event(
-            "rollback_cancelled",
-            source="slash_command",
-            tracked=len(changes),
-        )
-        return
-
-    result = journal.rollback()
-    state.change_summary = journal.summary()
-    emit_event(
-        "rollback",
-        source="slash_command",
-        success=bool(result.get("success")),
-        restored=list(result.get("restored") or []),
-        deleted=list(result.get("deleted") or []),
-        skipped=list(result.get("skipped") or []),
-        conflicts=list(result.get("conflicts") or []),
-        errors=list(result.get("errors") or []),
-    )
-    _print_undo_result(result)
 
 
 def rollback_changes(state: AgentState) -> AgentState:

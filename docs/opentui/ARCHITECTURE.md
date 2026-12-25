@@ -4,7 +4,7 @@ This document separates the **verified current architecture** from the
 **target architecture**. Nothing under "Target architecture" is implemented
 unless it also appears under "Current implemented state".
 
-## Current implemented state (updated through TASK-006)
+## Current implemented state (updated through TASK-007)
 
 ### Runtime and entrypoint
 
@@ -34,6 +34,10 @@ unless it also appears under "Current implemented state".
   tool validation, permissions, approvals, and execution to
   `runtime/tool_executor.py`; it collects `tool_activity` entries and returns
   them to the graph node, which renders them after the loop.
+- `runtime/commands.py` owns slash-command metadata, parsing, help, and
+  execution (`CommandService`) with structured `CommandResult` outcomes; the
+  graph's `user_input` node delegates slash-command input to it, while
+  `ui/prompts.py` reuses its command definitions for completion/help.
 - `llm.py` wraps Groq. `chat(..., stream=True)`/`stream_chat(...)` accept an
   `on_content` callback; `chat_with_tools(...)` currently returns a complete
   normalized response and is not streaming.
@@ -58,14 +62,16 @@ unless it also appears under "Current implemented state".
 - `ui/activity.py` owns a threaded spinner that writes directly to
   `sys.stdout`, plus an in-memory tool-activity drawer.
 - `ui/prompts.py` owns prompt_toolkit `PromptSession`, slash completion, mode
-  override globals, and plain `input()` fallback.
+  override globals, and plain `input()` fallback; it reuses `COMMANDS`,
+  `Command`, `parse_command`, and `command_help` from `runtime/commands.py`.
 - `ui/theme_manager.py` persists the selected Rich theme name in the user
   JSON config file.
 - Slash commands (`/help`, `/theme`, `/mode`, `/thinking`, `/activity`,
-  `/tools`, `/status`, `/undo`, `/clear`, `/exit`) are handled inline inside
-  the graph's `user_input` node.
+  `/tools`, `/status`, `/undo`, `/clear`, `/exit`) are parsed and dispatched
+  by `runtime/commands.py::CommandService`; `user_input` delegates each input
+  line to the service and keeps the legacy prompt-input/theme/mode seams.
 
-### Presentation boundary implemented by TASK-004, used by TASK-005/006
+### Presentation boundary implemented by TASK-004, used by TASK-005/006/007
 
 - Package `src/coding_agent/presentation/` provides the neutral Python
   presentation boundary. Graph nodes (`graph/nodes.py`), `ApprovalManager`
@@ -135,6 +141,21 @@ unless it also appears under "Current implemented state".
   the module-level `nodes.prompt_input` patch seam and `builtins.input`
   fallback. Request/result classes are not yet emitted as JSONL messages
   (TASK-010+).
+- TASK-007 command service coverage: `runtime/commands.py::CommandService`
+  handles every existing slash command, aliases, invalid-input messages,
+  state updates, and structured `CommandResult` outcomes while sending all
+  visible output and side effects through the active `Presentation`
+  (`command_output`, `apply_theme`, `toggle_tool_activity`, `clear`, and
+  typed `request_undo_confirmation`). `/theme` still persists via
+  `ThemeManager.select` and applies the selected theme through the presenter;
+  `/mode` updates `state.agent_mode` and calls the prompt `set_mode`;
+  `/undo` delegates confirmation to the typed request hook and rollback to
+  `ChangeJournal`/`state.change_summary` with existing audit events; `/clear`
+  calls `presenter.clear()`. `nodes.user_input` delegates command lines to the
+  service and preserves blank/EOF handling, normal-request fallthrough, and
+  the `theme_manager`/`THEMES`/`set_mode`/`emit_event`/`_undo_confirmation_answer`
+  compatibility seams. Structured outputs/events let a future backend adapter
+  observe outcomes without terminal access; no JSONL emitted yet (TASK-010+).
 - TASK-005 routing coverage: `graph/nodes.py` uses the presenter for the
   `status` wrapper (preserving `nodes.status` as a patch target), user-input
   prompt positioning/command outputs/help/theme/mode/thinking/clear/goodbye/
@@ -155,7 +176,10 @@ unless it also appears under "Current implemented state".
   request/broker tests (worker-thread wait/resolve, cancel/close/timeout,
   composer/run/operation/deletion/undo requests with a fake broker, exact
   `DELETE`/`DELETE <project>` rules, EOF/cancel, session allowance, and legacy
-  typed delegation).
+  typed delegation). `tests/test_commands.py` (15 tests) covers every slash
+  command, invalid theme/mode input, aliases, structured continue/exit
+  outcomes, presenter-routed `user_input` integration, and broker-backed
+  `/undo` confirmation from a worker thread.
 
 ### Existing OpenTUI frontend (`ui/`)
 
