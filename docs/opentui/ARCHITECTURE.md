@@ -4,7 +4,7 @@ This document separates the **verified current architecture** from the
 **target architecture**. Nothing under "Target architecture" is implemented
 unless it also appears under "Current implemented state".
 
-## Current implemented state (updated through TASK-004)
+## Current implemented state (updated through TASK-005)
 
 ### Runtime and entrypoint
 
@@ -12,7 +12,8 @@ unless it also appears under "Current implemented state".
 - Console scripts: `hashcode` and `coding-agent` both point to
   `coding_agent.cli:main` (`pyproject.toml`).
 - No-argument CLI calls `_run_interactive_agent` in
-  `src/coding_agent/cli.py`, which renders the Rich header and invokes the
+  `src/coding_agent/cli.py`, which renders the header and session notices
+  through the active presenter (legacy Rich adapter by default) and invokes the
   compiled LangGraph application in a synchronous loop.
 - Existing CLI flags include `--version`, `--session`, `--new-session`,
   `--list-sessions`, `--delete-session`, plus `setup`, `update`, and
@@ -40,9 +41,13 @@ unless it also appears under "Current implemented state".
   `PermissionPolicy.confirm_approval`, which uses `ApprovalManager`.
 - `events.py` writes a redacted append-only `events.jsonl` audit log. It omits
   user/assistant bodies and is not a UI event feed.
-- Direct Rich/prompt_toolkit coupling still exists in `graph/nodes.py`,
-  `permissions/approval.py`, `ui/*`, and the CLI interactive loop. See
-  `AUDIT.md` for the full inventory.
+- Direct Rich/prompt_toolkit coupling still exists in `permissions/approval.py`
+  (approval/confirmation prompt path), `ui/*`, `presentation/legacy.py` (the
+  sole adapter), and prompt/mode helpers reached from graph request hooks.
+  Graph nodes route migrated rendering and streaming output through
+  `presentation.get_presenter()`; interactive CLI header/session notices use
+  the presenter too. See `AUDIT.md` for the original inventory; request hooks
+  remain pending TASK-006.
 
 ### Legacy terminal UI
 
@@ -58,22 +63,24 @@ unless it also appears under "Current implemented state".
   `/tools`, `/status`, `/undo`, `/clear`, `/exit`) are handled inline inside
   the graph's `user_input` node.
 
-### Presentation boundary implemented by TASK-004
+### Presentation boundary implemented by TASK-004, used by TASK-005
 
-- New package `src/coding_agent/presentation/` introduces the neutral
-  Python presentation boundary. It is not yet referenced by any caller;
-  graph/runtime/approval code still calls `coding_agent.ui` directly until
-  TASK-005 through TASK-008 route them through it.
+- Package `src/coding_agent/presentation/` provides the neutral Python
+  presentation boundary. Since TASK-005, graph nodes (`graph/nodes.py`) and the
+  interactive CLI shell (`cli.py::_run_interactive_agent`) route migrated
+  rendering/streaming output through `get_presenter()`; prompt/approval request
+  hooks remain direct UI calls until TASK-006.
 - `presentation/base.py` — the interface module. Imports no Rich or
   prompt_toolkit (enforced by tests; `AgentState`/`ApprovalRequest`/
   `ApprovalOutcome` are `TYPE_CHECKING`-only). Defines:
   - `Presentation` (`@runtime_checkable` Protocol): `render_header`,
     `begin_conversation`, `position_composer`, `clear`,
     `render_user_message`, `render_response`, `render_markdown`,
-    `render_error`, `status`, `render_verification`, `render_task_summary`,
-    `render_final_report`, `render_tool_activity`,
-    `render_command_palette`, `render_approval`, `command_output`,
-    `streaming(title, visible)`, and blocking request hooks
+    `render_error`, `status`, `render_section`, `render_marked_line`,
+    `activity`, `reset_activity`, `toggle_tool_activity`, `apply_theme`,
+    `render_verification`, `render_task_summary`, `render_final_report`,
+    `render_tool_activity`, `render_command_palette`, `render_approval`,
+    `command_output`, `streaming(title, visible)`, and blocking request hooks
     `request_input` / `request_approval`.
   - `StreamingDisplay` protocol (context manager with `append`/`update`)
     for one streaming LLM call; visible content only, never private model
@@ -87,20 +94,33 @@ unless it also appears under "Current implemented state".
 - `presentation/legacy.py` — `LegacyRichPresentation`, pure delegation to
   the existing `coding_agent.ui` functions (all imports lazy, inside
   methods). `streaming` reproduces `graph/nodes.py::_chat_with_events`:
-  visible terminal path uses Rich `Live`+`Spinner`+`Group`; otherwise it
-  wraps `ui.activity` and drops appended chunks, matching the current
-  fallback. `request_approval` delegates to
-  `ApprovalManager().prompt(request, input_fn=...)`; `request_input`
-  delegates to `ui.prompts.prompt_input`. No business logic is
+  visible terminal path uses Rich `Live`+`Spinner`+`Group`; visible
+  non-terminal path starts no spinner/live display and drops chunks; the
+  non-visible path wraps `ui.activity` and drops appended chunks while
+  updating label/detail, matching the original branches. `request_approval`
+  delegates to `ApprovalManager().prompt(request, input_fn=...)`;
+  `request_input` delegates to `ui.prompts.prompt_input`. No business logic is
   duplicated.
 - `presentation/__init__.py` re-exports the interface only; the adapter is
   exposed lazily via module `__getattr__` so importing the package does not
   load terminal libraries.
-- `tests/test_presentation.py` (18 tests) enforces interface purity (AST
+- TASK-005 routing coverage: `graph/nodes.py` uses the presenter for the
+  `status` wrapper (preserving `nodes.status` as a patch target), user-input
+  prompt positioning/command outputs/help/theme/mode/thinking/clear/goodbye/
+  activity reset/conversation frame/user message, agent-loop activity and tool
+  activity summary, `_chat_with_events` streaming, proposal and approval-stage
+  lines, deletion preview failures, verification lines, undo output,
+  next-task heading, and final report response/error/task summary. No Rich or
+  direct `ui` rendering imports remain in `graph/nodes.py` for these paths.
+- `tests/test_presentation.py` (32 tests) enforces interface purity (AST
   scan + fresh-interpreter load of `base.py`), lazy adapter export, context
   accessor isolation, delegation-equality with direct UI calls for all
-  render/status paths, streaming fallback behavior, and approve/reject
-  delegation via injected input.
+  render/status/helper paths, streaming fallback/no-display behavior,
+  approve/reject delegation via injected input, Rich-free graph-node
+  imports, and recording-presenter coverage for graph streaming chunks,
+  non-visible updates, chat fallback, conversation/project final reports,
+  verification outputs, agent-loop activity/tool activity, user-input
+  commands/task path, and CLI header/session notices.
 
 ### Existing OpenTUI frontend (`ui/`)
 

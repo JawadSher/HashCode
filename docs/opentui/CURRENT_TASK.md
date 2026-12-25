@@ -2,42 +2,49 @@
 
 ## Active task
 
-None. TASK-004 is DONE and no task is currently IN_PROGRESS.
+None. TASK-005 is DONE and no task is currently IN_PROGRESS.
 
 Per the one-task execution rule, the next task must not begin until the user
-explicitly authorizes it (for example, "start task 5" or "start the next
+explicitly authorizes it (for example, "start task 6" or "start the next
 task").
 
 ## Next available task
 
-**TASK-005 — Route graph rendering and visible streaming display through
-presentation**
+**TASK-006 — Route interactive input, approvals, and confirmations through a
+request broker**
 
 - **Status:** TODO
-- **Dependencies:** TASK-004 (DONE).
-- **Objective:** Replace direct `coding_agent.ui` rendering/streaming calls in
-  `graph/nodes.py` (`_chat_with_events` Live/Spinner inline streaming,
-  `render_*`, `status`, `console.print`) with `presentation.get_presenter()`
-  calls while keeping identical legacy behavior.
-- **Scope:** `graph/nodes.py` render/stream call sites only; no request
-  broker (TASK-006), no command service (TASK-007), no runtime lifecycle
-  events (TASK-008).
-- **Relevant files:** `docs/opentui/tasks/TASK-005.md`,
-  `src/coding_agent/graph/nodes.py`, `src/coding_agent/presentation/*`,
-  `tests/test_cli_loop.py`, `tests/test_ui.py`.
-- **Acceptance criteria:** graph nodes no longer import Rich render helpers
-  for output paths; legacy output behavior is unchanged; full Python test
-  suite passes.
-- **Known issues / notes:** TASK-008 (also eligible after TASK-004) covers
-  runtime tool lifecycle events and can proceed independently; TASK-009 is
-  TASK-001-eligible as well. TASK-028/029/030 remain blocked by their listed
-  dependencies; genuine Windows ARM64 verification is future task TASK-031
-  and no ARM64 support is claimed.
+- **Dependencies:** TASK-004 (DONE), TASK-005 (DONE).
+- **Objective:** Route interactive input, approval prompts, and confirmations
+  through the presentation request interface / broker while preserving legacy
+  behavior.
+- **Scope:** request input/approval/confirmation paths; no JSONL backend
+  transport (TASK-010) or runtime lifecycle events (TASK-008).
+- **Relevant files:** `docs/opentui/tasks/TASK-006.md`,
+  `src/coding_agent/permissions/approval.py`, `src/coding_agent/graph/nodes.py`,
+  `src/coding_agent/presentation/*`, tests for prompts/approvals/CLI.
+- **Acceptance criteria:** input and approval/confirmation paths use the active
+  presentation request contract; legacy behavior unchanged; tests cover
+  recording/broker and legacy paths; full suite passes.
+- **Known issues / notes:** TASK-008 (runtime tool lifecycle events) and
+  TASK-009 (session operations service) remain dependency-eligible after
+  TASK-004; TASK-007 depends on TASK-005/006; TASK-028/029/030 remain blocked;
+  TASK-031 tracks genuine Windows ARM64 verification and no ARM64 support is
+  claimed.
 - **Exact next action:** wait for user authorization, then set the chosen task
   `IN_PROGRESS` in `TASK_BOARD.md` and this file and begin its specified
   work.
 
 ## Completed recently
+
+- TASK-005: routed migrated graph output and visible streaming through
+  `presentation.get_presenter()` (`status`, user/command output, clear,
+  conversation frame, streaming via `StreamingDisplay`, proposal/approval-stage
+  lines, verification, undo output, next-task heading, final report, tool
+  activity), migrated interactive CLI header/session notices, extended the
+  Rich-free interface and legacy adapter, and added recording-presenter,
+  streaming, CLI, and Rich-free graph-node tests. Interface purity remains
+  enforced; full suite 559 tests OK (skipped=2).
 
 - TASK-004: added `src/coding_agent/presentation/` (`base.py` Rich-free
   `Presentation` protocol + contextvar accessor, `legacy.py` delegating

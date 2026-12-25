@@ -281,12 +281,12 @@ def _run_interactive_agent(
     new_session: bool = False,
 ) -> int:
     """Run the interactive terminal agent until the developer exits."""
-    from .ui import render_header
-    from .ui.console import console
+    from .presentation import get_presenter
     from .ui.prompts import get_mode, set_mode
 
+    presenter = get_presenter()
     set_mode(normalize_mode(AGENT_MODE), override=False)
-    render_header(str(Path.cwd()), get_mode(), centered=True)
+    presenter.render_header(str(Path.cwd()), get_mode(), centered=True)
 
     persist = bool(PERSIST_SESSIONS or session_id is not None or new_session)
     active_graph = graph
@@ -297,12 +297,16 @@ def _run_interactive_agent(
             existing_session = saver.has_thread(thread_id)
             active_graph = build_graph(checkpointer=saver)
         except (OSError, sqlite3.Error) as exc:
-            console.print(f"Persistent sessions unavailable: {exc}", style="error")
+            presenter.command_output(
+                f"Persistent sessions unavailable: {exc}", style="error"
+            )
             return 1
         if existing_session:
-            console.print(f"Resuming session {thread_id}.", style="muted")
+            presenter.command_output(
+                f"Resuming session {thread_id}.", style="muted"
+            )
         else:
-            console.print(
+            presenter.command_output(
                 f"Session {thread_id}  ·  resume with: hashcode --session {thread_id}",
                 style="muted",
             )
@@ -313,7 +317,9 @@ def _run_interactive_agent(
         try:
             snapshot = active_graph.get_state(config)
         except (OSError, sqlite3.Error) as exc:
-            console.print(f"Could not inspect session state: {exc}", style="error")
+            presenter.command_output(
+                f"Could not inspect session state: {exc}", style="error"
+            )
             return 1
         next_nodes = tuple(getattr(snapshot, "next", ()) or ())
         if next_nodes:
@@ -322,7 +328,7 @@ def _run_interactive_agent(
                 session_id=thread_id,
                 next_nodes=list(next_nodes),
             )
-            console.print(
+            presenter.command_output(
                 f"Resuming interrupted task ({', '.join(next_nodes)}).",
                 style="muted",
             )
@@ -339,7 +345,9 @@ def _run_interactive_agent(
         try:
             task_state = _task_state_with_session_fields(active_graph, config)
         except (OSError, sqlite3.Error) as exc:
-            console.print(f"Could not read session state: {exc}", style="error")
+            presenter.command_output(
+                f"Could not read session state: {exc}", style="error"
+            )
             return 1
         result = active_graph.invoke(task_state, config=config)
         set_session_id(thread_id)

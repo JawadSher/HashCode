@@ -46,6 +46,7 @@ stdin):
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Protocol, TypedDict, runtime_checkable
 
@@ -146,6 +147,39 @@ class Presentation(Protocol):
         """Print one terse progress line; kind is one of the
         ``coding_agent.ui.components.status`` kinds (``info``, ``success``,
         ``warning``, ``error``, ``running``)."""
+
+    def render_section(self, title: str, *, style: str = "primary") -> None:
+        """Render a section heading line with a leading newline."""
+
+    def render_marked_line(
+        self,
+        marker: str,
+        text: str,
+        *,
+        style: str = "",
+        indent: str = "",
+        leading_newline: bool = False,
+    ) -> None:
+        """Render one line prefixed by an encoding-safe semantic marker glyph.
+
+        Marker names mirror the terminal symbol vocabulary (``mark``,
+        ``error``, ``success``, ``rail``, ...); adapters may map them to
+        their own visual representation.
+        """
+
+    def activity(
+        self, label: str = "Working", detail: str = ""
+    ) -> AbstractContextManager[object]:
+        """Open a transient working indicator around a slow runtime call."""
+
+    def reset_activity(self) -> None:
+        """Forget transient activity state at the start of a fresh task."""
+
+    def toggle_tool_activity(self, argument: str = "") -> bool:
+        """Expand or collapse the latest observable tool-call summary."""
+
+    def apply_theme(self, name: str) -> None:
+        """Apply a validated named theme to the presentation surface."""
 
     # --- reports ---
 

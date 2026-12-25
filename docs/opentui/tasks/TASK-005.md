@@ -1,7 +1,7 @@
 # TASK-005: Route graph rendering and visible streaming display through presentation
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Replace direct Rich rendering/streaming output in `graph/nodes.py` and the
@@ -55,34 +55,92 @@ from owning output and risks mixing terminal output with protocol stdout.
   adapter in legacy CLI mode.
 
 ## Acceptance Criteria
-- [ ] Graph output and visible streaming display use the presentation interface.
-- [ ] Default/legacy CLI behavior is preserved (Rich header, response, errors,
+- [x] Graph output and visible streaming display use the presentation interface.
+- [x] Default/legacy CLI behavior is preserved (Rich header, response, errors,
       task summary, verification, tool activity, command outputs).
-- [ ] No Rich imports/calls remain in graph nodes for migrated output, and the
+- [x] No Rich imports/calls remain in graph nodes for migrated output, and the
       interface module stays Rich-free.
-- [ ] Tests cover streaming chunk delivery through a recording presenter and
+- [x] Tests cover streaming chunk delivery through a recording presenter and
       legacy rendering happy paths.
-- [ ] Relevant existing tests pass with no regression.
+- [x] Relevant existing tests pass with no regression.
 
 ## Testing Requirements
-- [ ] Add tests with a recording presentation for response/error/stream/final
+- [x] Add tests with a recording presentation for response/error/stream/final
       report/verification paths.
-- [ ] Run existing `test_ui`, node/graph, streaming, and CLI tests.
-- [ ] Run the full Python suite if shared rendering was changed broadly.
+- [x] Run existing `test_ui`, node/graph, streaming, and CLI tests.
+- [x] Run the full Python suite if shared rendering was changed broadly.
 
 ## Implementation Notes
-Not started.
+- `graph/nodes.py` now obtains `get_presenter()` and routes migrated rendering
+  through the interface: `status` wrapper (also keeping the `nodes.status`
+  patch target), `user_input` prompt positioning / command outputs / help /
+  theme list and apply / mode output / thinking notice / clear / goodbye /
+  activity reset / conversation frame / user message, `agent_loop` transient
+  activity and tool-activity summary, `_chat_with_events` streaming, proposal
+  and approval-stage lines (`render_section`, `render_markdown`,
+  `render_marked_line`, `command_output`), deletion preview failures,
+  `validate_changes` verification lines, undo listings/results/confirmation
+  output, `prepare_next_task` heading, and `final_report` response/error/task
+  summary. Prompt input, approval decisions, command parsing, state flow,
+  permissions, validation, and event emission logic are unchanged.
+- `_chat_with_events` no longer imports Rich or builds `Live`/`Spinner` inline.
+  It always uses `presenter.streaming(title, visible=stream_visible)` around
+  `llm.stream_chat(..., on_content=...)`; `on_content` receives visible chunks
+  only and forwards them to `display.append` (plus the non-visible activity
+  update). Without `stream_chat` it wraps `llm.chat(...)` in `streaming(title)`.
+- `presentation/base.py` gained Rich-free interface methods needed by migrated
+  paths: `render_section`, `render_marked_line`, `activity`, `reset_activity`,
+  `toggle_tool_activity`, and `apply_theme`.
+- `presentation/legacy.py` implements those methods as lazy delegation to the
+  existing `ui` helpers and keeps `_LegacyStreamingDisplay` behavior aligned:
+  visible terminal streaming uses Rich `Live`+`Spinner`+`Group`; visible
+  non-terminal streaming starts no display and drops chunks; non-visible
+  streaming/activity path wraps `ui.activity` and updates label/detail with
+  chunks ignored.
+- `cli.py::_run_interactive_agent` now gets the presenter once and routes the
+  centered header and session persistence/resume informational/error lines
+  through `render_header` and `command_output` (styles preserved). CLI flag
+  parsing, distribution commands, and session services are unchanged.
+- `tests/test_presentation.py` extends the recording fake presenter to the
+  expanded protocol and adds graph-node/CLI recording tests: visible and
+  non-visible streaming chunk delivery, chat fallback, conversation and project
+  final reports, verification outputs, agent-loop activity/tool activity,
+  user-input command/task paths, CLI header/session notices, legacy delegation
+  for new methods, and an AST/source check that graph nodes no longer import
+  Rich or direct `ui` rendering helpers. Interface purity checks remain green.
 
 ## Files Changed
-None yet.
+- `src/coding_agent/graph/nodes.py`
+- `src/coding_agent/cli.py`
+- `src/coding_agent/presentation/base.py`
+- `src/coding_agent/presentation/legacy.py`
+- `tests/test_presentation.py`
+- `docs/opentui/tasks/TASK-005.md`
+- `docs/opentui/TASK_BOARD.md`
+- `docs/opentui/CURRENT_TASK.md`
+- `docs/opentui/PROGRESS_LOG.md`
+- `docs/opentui/ARCHITECTURE.md`
 
 ## Test Results
-Not run yet.
+- `uv run python -m unittest tests.test_presentation -v` -> Ran 32 tests in
+  0.250s, OK, exit 0.
+- `uv run python -m unittest tests.test_presentation tests.test_ui
+  tests.test_llm_output tests.test_conversation_routing
+  tests.test_workflow_outcomes tests.test_cli_loop
+  tests.test_persistent_sessions tests.test_undo_command
+  tests.test_task_state_reset tests.test_architecture tests.test_agent_loop`
+  -> Ran 157 tests in 22.418s, OK, exit 0.
+- `uv run python -m unittest discover -s tests` -> Ran 559 tests in 149.673s,
+  OK (skipped=2), exit 0 (baseline 545; +14 new tests, no regressions).
 
 ## Remaining Issues
-Pending implementation.
+- Input prompts, approval/confirmation request routing, command service
+  extraction, runtime tool lifecycle events, JSONL bridge, and frontend
+  integration remain future tasks (TASK-006+).
+- TASK-028/029/030 remain TODO with unmet dependencies; genuine Windows ARM64
+  renderer verification is tracked by TASK-031 and no ARM64 support is claimed.
 
 ## Completion
-- Status: TODO
-- Completed date:
-- Commit: none
+- Status: DONE
+- Completed date: 2026-12-25
+- Commit: none (uncommitted working-tree changes)

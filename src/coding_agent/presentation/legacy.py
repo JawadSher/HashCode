@@ -66,10 +66,13 @@ class _LegacyStreamingDisplay:
             self._activity.update(label=label, detail=detail)
 
     def __enter__(self) -> "_LegacyStreamingDisplay":
-        from ..ui.activity import activity
         from ..ui.console import console
 
-        if self._visible and console.is_terminal:
+        if self._visible:
+            if not console.is_terminal:
+                # Original visible-streaming branch on a non-terminal called
+                # stream_chat directly without a spinner or live display.
+                return self
             from rich.console import Group
             from rich.live import Live
             from rich.spinner import Spinner
@@ -88,6 +91,8 @@ class _LegacyStreamingDisplay:
             )
             self._live.__enter__()
         else:
+            from ..ui.activity import activity
+
             self._activity = activity("Working", self._title)
             self._activity.__enter__()
         return self
@@ -154,6 +159,60 @@ class LegacyRichPresentation:
         from ..ui.components import status
 
         status(message, kind=kind)
+
+    def render_section(self, title: str, *, style: str = "primary") -> None:
+        from ..ui.components import symbol
+        from ..ui.console import console
+
+        line = f"\n{symbol('mark')} {title}"
+        if style:
+            console.print(line, style=style)
+        else:
+            console.print(line)
+
+    def render_marked_line(
+        self,
+        marker: str,
+        text: str,
+        *,
+        style: str = "",
+        indent: str = "",
+        leading_newline: bool = False,
+    ) -> None:
+        from ..ui.components import symbol
+        from ..ui.console import console
+
+        line = (
+            f"{chr(10) if leading_newline else ''}"
+            f"{indent}{symbol(marker)} {text}"
+        )
+        if style:
+            console.print(line, style=style)
+        else:
+            console.print(line)
+
+    def activity(
+        self, label: str = "Working", detail: str = ""
+    ):
+        from ..ui.activity import activity
+
+        return activity(label, detail)
+
+    def reset_activity(self) -> None:
+        from ..ui.activity import reset_thinking
+
+        reset_thinking()
+
+    def toggle_tool_activity(self, argument: str = "") -> bool:
+        from ..ui.activity import toggle_tool_activity
+
+        return toggle_tool_activity(argument)
+
+    def apply_theme(self, name: str) -> None:
+        from ..ui.console import console
+        from ..ui.theme import THEMES
+
+        console.push_theme(THEMES[name].rich_theme(), inherit=False)
 
     # --- reports ---
 

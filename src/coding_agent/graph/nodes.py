@@ -57,14 +57,7 @@ from ..tools.change_tracker import ChangeJournal
 from ..tools.path_utils import resolve_project_path
 from ..tools.registry import REGISTRY, validate_tool_arguments
 from ..tools.text_io import normalize_newlines, read_text_file
-from ..ui.activity import (
-    activity,
-    render_tool_activity,
-    reset_thinking,
-    toggle_tool_activity,
-)
-from ..ui.console import console
-from ..ui.markdown import style_markdown
+from ..presentation import get_presenter
 from ..ui.prompts import (
     command_help,
     get_mode as get_prompt_mode,
@@ -75,22 +68,14 @@ from ..ui.prompts import (
 )
 from ..ui.theme import THEMES
 from ..ui.theme_manager import theme_manager
-from ..ui.components import (
-    begin_conversation,
-    position_composer_at_bottom,
-    render_command_palette,
-    render_error,
-    render_response,
-    render_task_summary,
-    render_tool_activity,
-    render_user_message,
-    render_verification,
-    status,
-    symbol,
-)
 
 
 _INITIAL_CONTEXT_TOKEN_BUDGET = CONTEXT_TOKEN_BUDGET
+
+
+def status(message: str, kind: str = "info") -> None:
+    """Route a terse progress line through the active presenter."""
+    get_presenter().status(message, kind=kind)
 
 
 def _context_budget() -> int:
@@ -147,53 +132,23 @@ def _chat_with_events(
     stream_chat = getattr(llm, "stream_chat", None)
     try:
         title = log_section.replace("LLM ", "").strip() or node.replace("_", " ")
-        if stream_visible and callable(stream_chat) and console.is_terminal:
-            from rich.console import Group
-            from rich.live import Live
-            from rich.spinner import Spinner
-            from rich.text import Text
+        if callable(stream_chat):
+            with get_presenter().streaming(
+                title, visible=stream_visible
+            ) as display:
+                def on_content(chunk: str) -> None:
+                    display.append(chunk)
+                    if not stream_visible:
+                        display.update(label="Receiving response", detail=title)
 
-            chunks: list[str] = []
-            spinner = Spinner(
-                "dots",
-                text=Text(f" {title}…", style="muted"),
-                style="info",
-            )
-            live = Live(
-                Group(spinner, Text("", style="assistant")),
-                console=console,
-                refresh_per_second=12,
-                transient=True,
-            )
-
-            def on_content(chunk: str) -> None:
-                chunks.append(chunk)
-                live.update(
-                    Group(spinner, Text("".join(chunks), style="assistant"))
-                )
-
-            with live:
                 response = stream_chat(
                     messages,
                     log_section=log_section,
                     on_content=on_content,
                 )
-        elif stream_visible and callable(stream_chat):
-            response = stream_chat(messages, log_section=log_section)
         else:
-            with activity("Working", title) as live:
-
-                def on_content(_chunk: str) -> None:
-                    live.update(label="Receiving response", detail=title)
-
-                if callable(stream_chat):
-                    response = stream_chat(
-                        messages,
-                        log_section=log_section,
-                        on_content=on_content,
-                    )
-                else:
-                    response = llm.chat(messages, log_section=log_section)
+            with get_presenter().streaming(title) as _display:
+                response = llm.chat(messages, log_section=log_section)
     except Exception as exc:
         emit_event("llm_error", node=node, error=summarize_llm_error(exc))
         raise
@@ -352,12 +307,13 @@ def user_input(state: AgentState) -> AgentState:
     works or asks for permission. A metadata row shows the active agent,
     model, provider, and reasoning effort.
     """
+    presenter = get_presenter()
     while True:
         try:
-            position_composer_at_bottom()
+            presenter.position_composer()
             request = prompt_input("\n").strip()
         except EOFError:
-            console.print("\nInput closed. Exiting.", style="muted")
+            presenter.command_output("\nInput closed. Exiting.", style="muted")
             state.user_request = ""
             state.execution_status = "exited"
             return state
@@ -372,59 +328,59 @@ def user_input(state: AgentState) -> AgentState:
         if command.name in {"exit", "quit", "q"}:
             state.user_request = ""
             state.execution_status = "exited"
-            console.print("Goodbye.", style="muted")
+            presenter.command_output("Goodbye.", style="muted")
             return state
         if command.name == "help":
-            console.print(command_help())
+            presenter.command_output(command_help())
         elif command.name == "theme":
             if not command.argument:
                 for name, definition in THEMES.items():
-                    console.print(f"{name}: {definition.description}")
+                    presenter.command_output(
+                        f"{name}: {definition.description}"
+                    )
             elif theme_manager.select(command.argument):
-                from ..ui.console import console as active_console
-
-                active_console.push_theme(theme_manager.theme, inherit=False)
-                console.print(f"Theme set to {theme_manager.name}.")
+                presenter.apply_theme(theme_manager.name)
+                presenter.command_output(f"Theme set to {theme_manager.name}.")
             else:
-                console.print(
+                presenter.command_output(
                     f"Unknown theme '{command.argument}'. Available: {', '.join(THEMES)}"
                 )
         elif command.name == "mode":
             if not command.argument:
-                console.print(f"Agent mode: {state.agent_mode}")
+                presenter.command_output(f"Agent mode: {state.agent_mode}")
             else:
                 mode = normalize_mode(command.argument)
                 if mode != command.argument.lower():
-                    console.print(
+                    presenter.command_output(
                         "Unknown mode. Choose build, plan, explore, or review."
                     )
                 else:
                     state.agent_mode = mode
                     set_mode(mode)
-                    console.print(f"Agent mode set to {mode}.")
+                    presenter.command_output(f"Agent mode set to {mode}.")
         elif command.name == "thinking":
-            console.print(
+            presenter.command_output(
                 "Private model reasoning is hidden. Showing observable tool activity instead.",
                 style="muted",
             )
-            toggle_tool_activity(command.argument)
+            presenter.toggle_tool_activity(command.argument)
         elif command.name in {"activity", "tools"}:
-            toggle_tool_activity(command.argument)
+            presenter.toggle_tool_activity(command.argument)
         elif command.name == "status":
-            console.print(
+            presenter.command_output(
                 f"Ready · mode: {state.agent_mode} · theme: {theme_manager.name}"
             )
         elif command.name == "undo":
             _undo_session_changes(state)
         elif command.name == "clear":
-            console.clear()
+            presenter.clear()
         else:
-            console.print(
+            presenter.command_output(
                 f"Unknown command '/{command.name}'. Type /help for available commands."
             )
 
     if request.lower() in {"exit", "quit", "q"}:
-        console.print("Goodbye.", style="muted")
+        presenter.command_output("Goodbye.", style="muted")
         state.user_request = ""
         state.execution_status = "exited"
         return state
@@ -432,10 +388,10 @@ def user_input(state: AgentState) -> AgentState:
     # Start a fresh run segment only after a real task is entered. reset_events
     # appends a run marker and never truncates prior tasks or concurrent runs.
     reset_events()
-    reset_thinking()
-    begin_conversation()
+    presenter.reset_activity()
+    presenter.begin_conversation()
     state.user_request = request
-    render_user_message(request)
+    presenter.render_user_message(request)
     state.request_intent = classify_request_intent(request)
     tasks = split_task_request(request)
     if len(tasks) > 1:
@@ -1470,7 +1426,8 @@ def agent_loop(state: AgentState) -> AgentState:
         if isinstance(state.change_journal, ChangeJournal)
         else 0
     )
-    with activity("Investigating", "agent loop"):
+    presenter = get_presenter()
+    with presenter.activity("Investigating", "agent loop"):
         result = run_agent_loop(
             llm=llm,
             tools=tools,
@@ -1495,7 +1452,7 @@ def agent_loop(state: AgentState) -> AgentState:
         )
 
     state.agent_steps = result.steps
-    render_tool_activity(getattr(result, "tool_activity", []))
+    presenter.render_tool_activity(getattr(result, "tool_activity", []))
     state.context_compactions += result.context_compactions
     state.context_tokens = result.context_tokens
     if getattr(result, "change_journal", None) is not None:
@@ -1797,6 +1754,7 @@ def propose_solution(state: AgentState) -> AgentState:
 def request_approval(state: AgentState) -> AgentState:
     """Display the proposal, generate a structured plan, and approve each LLM-chosen stage."""
     mode = get_mode(state.agent_mode)
+    presenter = get_presenter()
     if not mode.allows_writes:
         state.agent_mode = mode.name
         state.approval_status = "not_required"
@@ -1805,7 +1763,7 @@ def request_approval(state: AgentState) -> AgentState:
         state.approved_operations = []
         state.approval_receipts = []
         append_task_summary(state, mode_denial_reason(mode.name))
-        console.print(
+        presenter.command_output(
             f"\n{mode.title} mode does not allow file modifications; "
             "no operations were planned or applied."
         )
@@ -1818,8 +1776,8 @@ def request_approval(state: AgentState) -> AgentState:
     state.approval_receipts = []
 
     if state.proposed_changes:
-        console.print(f"\n{symbol('mark')} Solution", style="primary")
-        console.print(style_markdown(state.proposed_changes))
+        presenter.render_section("Solution")
+        presenter.render_markdown(state.proposed_changes)
 
     if not operations:
         if state.operation_status == "already_applied":
@@ -1829,7 +1787,7 @@ def request_approval(state: AgentState) -> AgentState:
                 state,
                 "Confirmed proposed file changes are already present; skipped duplicate operations.",
             )
-            console.print(
+            presenter.command_output(
                 "\nThe proposed file changes are already present. No duplicate operation is needed."
             )
         elif state.operation_status == "generation_failed":
@@ -1838,7 +1796,7 @@ def request_approval(state: AgentState) -> AgentState:
                 state,
                 "Operation generation failed; stopped without changing files.",
             )
-            console.print(
+            presenter.command_output(
                 "\nCould not generate a valid file-operation plan. "
                 f"Task stopped safely: {state.execution_status}."
             )
@@ -1849,10 +1807,12 @@ def request_approval(state: AgentState) -> AgentState:
                 state,
                 "No concrete file operation was generated; stopping this sub-task.",
             )
-            console.print("\nThe model proposed no file changes. Task stopped safely.")
+            presenter.command_output(
+                "\nThe model proposed no file changes. Task stopped safely."
+            )
         return state
 
-    console.print(f"\n{symbol('mark')} File operations", style="primary")
+    presenter.render_section("File operations")
     policy = _policy(state)
     project_dir = state.project_directory or str(Path.cwd())
     approved: list[dict[str, Any]] = []
@@ -1863,8 +1823,11 @@ def request_approval(state: AgentState) -> AgentState:
         stage = default_approval_stage(op)
         spec = REGISTRY.by_operation(op)
         if spec is None:
-            console.print(
-                f"\n  {symbol('error')} {stage}  ·  unsupported operation '{op}'  (skipped)"
+            presenter.render_marked_line(
+                "error",
+                f"{stage}  ·  unsupported operation '{op}'  (skipped)",
+                indent="  ",
+                leading_newline=True,
             )
             emit_event(
                 "permission_decision",
@@ -1883,9 +1846,12 @@ def request_approval(state: AgentState) -> AgentState:
         )
         validation_errors = validate_tool_arguments(spec, arguments)
         if validation_errors:
-            console.print(
-                f"\n  {symbol('error')} {stage}  ·  invalid arguments for {op}: "
-                + "; ".join(validation_errors)
+            presenter.render_marked_line(
+                "error",
+                f"{stage}  ·  invalid arguments for {op}: "
+                + "; ".join(validation_errors),
+                indent="  ",
+                leading_newline=True,
             )
             emit_event(
                 "tool_call_invalid",
@@ -1932,9 +1898,12 @@ def request_approval(state: AgentState) -> AgentState:
         )
 
         if permission.decision == DENY:
-            console.print(
-                f"\n  {symbol('error')} {stage}  ·  denied by permission policy "
-                f"(mode={policy.mode})  ·  {permission.reason}"
+            presenter.render_marked_line(
+                "error",
+                f"{stage}  ·  denied by permission policy "
+                f"(mode={policy.mode})  ·  {permission.reason}",
+                indent="  ",
+                leading_newline=True,
             )
             append_task_summary(
                 state,
@@ -1946,9 +1915,18 @@ def request_approval(state: AgentState) -> AgentState:
             continue
 
         if preview_error:
-            console.print(f"\n  {symbol('rail')} {index}  {stage}")
-            console.print(f"    Deletion preview unavailable: {preview_error}")
-            console.print("    This deletion stage will not be approved.")
+            presenter.render_marked_line(
+                "rail",
+                f"{index}  {stage}",
+                indent="  ",
+                leading_newline=True,
+            )
+            presenter.command_output(
+                f"    Deletion preview unavailable: {preview_error}"
+            )
+            presenter.command_output(
+                "    This deletion stage will not be approved."
+            )
             state.skipped_operations.append(
                 f"{op} {path}: deletion preview unavailable ({preview_error})"
             )
@@ -2002,9 +1980,12 @@ def request_approval(state: AgentState) -> AgentState:
                 state.rejected_operations.append(f"{op} {path}")
                 emit_event("approval_denied", operation=op, stage=stage, path=path)
         elif permission.decision == ALLOW:
-            console.print(
-                f"\n  {symbol('success')} {stage}  ·  allowed by permission policy "
-                f"({permission.rule})"
+            presenter.render_marked_line(
+                "success",
+                f"{stage}  ·  allowed by permission policy "
+                f"({permission.rule})",
+                indent="  ",
+                leading_newline=True,
             )
             approved_operation = dict(operation)
             approved_operation["approval_stage"] = stage
@@ -2063,8 +2044,13 @@ def _approve_deletion(state: AgentState, operation: dict[str, Any], stage: str) 
     path_part = str(operation.get("path", "")).strip()
     preview = edit_ops.preview_delete(path_part, base=project_dir)
     if not preview.get("success"):
-        console.print(f"    Deletion preview unavailable: {preview.get('error')}")
-        console.print("    This deletion stage will not be approved.")
+        presenter = get_presenter()
+        presenter.command_output(
+            f"    Deletion preview unavailable: {preview.get('error')}"
+        )
+        presenter.command_output(
+            "    This deletion stage will not be approved."
+        )
         return False
     op = str(operation.get("operation", "")).strip().upper()
     stage = _approval_stage_for_operation(op, preview=preview)
@@ -2554,6 +2540,7 @@ def validate_changes(state: AgentState) -> AgentState:
     up to the configured limit.
     """
     status("Verifying changed files", "running")
+    presenter = get_presenter()
     project_dir = state.project_directory or str(Path.cwd())
     state.validation_errors = []
     state.verification_steps = []
@@ -2605,18 +2592,20 @@ def validate_changes(state: AgentState) -> AgentState:
         )
 
     counts = report.counts()
-    console.print(
+    presenter.command_output(
         f"  Verification: {counts['passed']} passed, {counts['failed']} failed, "
         f"{counts['skipped']} skipped"
     )
-    console.print(
+    presenter.command_output(
         f"  Tests: {state.tests_status} "
         f"({'executed' if state.tests_executed else 'not executed'})"
     )
     if state.lint_status != "not_configured":
-        console.print(f"  Lint/format: {state.lint_status}")
+        presenter.command_output(f"  Lint/format: {state.lint_status}")
     if report.diff_files:
-        console.print(f"  Diff: generated for {report.diff_files} file(s)")
+        presenter.command_output(
+            f"  Diff: generated for {report.diff_files} file(s)"
+        )
 
     if report.passed:
         state.validation_status = "passed"
@@ -2653,7 +2642,7 @@ def validate_changes(state: AgentState) -> AgentState:
             f"Validation failed: {state.validation_errors[0]}",
         )
         for error in state.validation_errors[:5]:
-            console.print(f"  - {error}")
+            presenter.command_output(f"  - {error}")
 
     emit_event(
         "verification_result",
@@ -2681,21 +2670,22 @@ def _print_undo_result(result: dict[str, Any]) -> None:
         f"restored {len(restored)}, removed {len(deleted)}"
         + (f", skipped {len(skipped)}" if skipped else "")
     )
+    presenter = get_presenter()
     if result.get("success"):
-        console.print(f"Undo complete: {counts}.", style="success")
+        presenter.command_output(f"Undo complete: {counts}.", style="success")
         return
-    console.print(
+    presenter.command_output(
         f"Undo incomplete ({counts}); conflicting paths were preserved instead "
         "of being overwritten.",
         style="warning",
     )
     for conflict in conflicts[:10]:
-        console.print(
+        presenter.command_output(
             f"  conflict: {conflict.get('path')} ({conflict.get('reason')})",
             style="warning",
         )
     for error in errors[:10]:
-        console.print(
+        presenter.command_output(
             f"  error: {error.get('path')} ({error.get('error')})",
             style="error",
         )
@@ -2704,21 +2694,23 @@ def _print_undo_result(result: dict[str, Any]) -> None:
 def _undo_session_changes(state: AgentState) -> None:
     """Confirm and roll back the session's tracked changes from ``/undo``."""
     journal = state.change_journal
+    presenter = get_presenter()
     if not isinstance(journal, ChangeJournal) or not journal.changes:
-        console.print(
+        presenter.command_output(
             "Nothing to undo; no tracked changes remain in this session.",
             style="muted",
         )
         return
 
     changes = list(journal.changes)
-    console.print(
+    presenter.command_output(
         f"Tracked changes in this session ({len(changes)}):", style="muted"
     )
+    presenter = get_presenter()
     for change in reversed(changes[-10:]):
-        console.print(f"  {change.action}  {change.path}", style="muted")
+        presenter.command_output(f"  {change.action}  {change.path}", style="muted")
     if len(changes) > 10:
-        console.print(f"  ... and {len(changes) - 10} more", style="muted")
+        presenter.command_output(f"  ... and {len(changes) - 10} more", style="muted")
 
     try:
         answer = (
@@ -2733,7 +2725,9 @@ def _undo_session_changes(state: AgentState) -> None:
     except EOFError:
         answer = ""
     if answer not in {"y", "yes"}:
-        console.print("Undo cancelled; no files were changed.", style="muted")
+        presenter.command_output(
+            "Undo cancelled; no files were changed.", style="muted"
+        )
         emit_event(
             "rollback_cancelled",
             source="slash_command",
@@ -2823,7 +2817,7 @@ def prepare_next_task(state: AgentState) -> AgentState:
         state,
         f"Completed previous sub-task; starting next sub-task: {next_task}",
     )
-    console.print(f"\n{symbol('mark')} Next task  ·  {next_task}", style="primary")
+    get_presenter().render_section(f"Next task  ·  {next_task}")
     return state
 
 
@@ -2931,14 +2925,17 @@ def _implementation_decisions(state: AgentState) -> list[str]:
 def final_report(state: AgentState) -> AgentState:
     """Display a compact task summary and record detailed completion metadata."""
     mode = get_mode(state.agent_mode)
+    presenter = get_presenter()
     state.agent_mode = mode.name
     if state.request_intent == CONVERSATION:
         reply = state.direct_response.strip()
         if reply:
-            render_response(reply)
+            presenter.render_response(reply)
         else:
             _, _, detail = state.execution_status.partition(":")
-            render_error(detail.strip() or "Could not generate a direct response.")
+            presenter.render_error(
+                detail.strip() or "Could not generate a direct response."
+            )
         append_task_summary(
             state,
             "Answered conversationally without project inspection, tools, or "
@@ -2976,7 +2973,9 @@ def final_report(state: AgentState) -> AgentState:
         output = (
             state.proposed_changes or state.agent_findings or "No output produced."
         ).strip()
-        render_response(output, heading=loop_heading or f"{mode.title} response")
+        presenter.render_response(
+            output, heading=loop_heading or f"{mode.title} response"
+        )
     elif state.agent_findings.strip() and (
         (
             not state.modified_files
@@ -2990,8 +2989,8 @@ def final_report(state: AgentState) -> AgentState:
             AgentLoopOutcome.INCOMPLETE.value,
         }
     ):
-        render_response(state.agent_findings, heading=loop_heading)
-    render_task_summary(state)
+        presenter.render_response(state.agent_findings, heading=loop_heading)
+    presenter.render_task_summary(state)
     emit_event(
         "final_report",
         agent_mode=mode.name,

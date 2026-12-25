@@ -125,6 +125,42 @@ class InterfacePurityTests(unittest.TestCase):
 
         self.assertIsInstance(LegacyRichPresentation(), Presentation)
 
+    def test_graph_nodes_use_presentation_not_direct_rich_rendering(self) -> None:
+        nodes_path = Path(__file__).resolve().parents[1] / "src" / "coding_agent" / "graph" / "nodes.py"
+        source = nodes_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        banned_imports = {
+            "rich",
+            "prompt_toolkit",
+            "ui.components",
+            "ui.console",
+            "ui.activity",
+            "ui.markdown",
+        }
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules = [node.module]
+            for module in modules:
+                self.assertFalse(
+                    module == "rich"
+                    or module.startswith("rich.")
+                    or module == "prompt_toolkit"
+                    or module.startswith("prompt_toolkit.")
+                    or module in banned_imports,
+                    f"graph node imports direct rendering module {module!r}",
+                )
+        for banned_call in (
+            "console.print(",
+            "console.clear(",
+            "style_markdown(",
+            "from rich",
+            "import rich",
+        ):
+            self.assertNotIn(banned_call, source)
+
 
 class ContextAccessorTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -275,16 +311,93 @@ class LegacyDelegationTests(unittest.TestCase):
         )
         self.assertEqual(adapter_out, direct_out)
 
+    def test_section_and_marked_line_delegation(self) -> None:
+        from coding_agent.ui.components import symbol
+        from coding_agent.ui.console import console
+
+        self.assertEqual(
+            capture(self.presenter.render_section, "File operations"),
+            capture(
+                lambda: console.print(
+                    f"\n{symbol('mark')} File operations", style="primary"
+                )
+            ),
+        )
+        self.assertEqual(
+            capture(self.presenter.render_section, "Next task  ·  more", style="muted"),
+            capture(
+                lambda: console.print(
+                    f"\n{symbol('mark')} Next task  ·  more", style="muted"
+                )
+            ),
+        )
+        self.assertEqual(
+            capture(
+                self.presenter.render_marked_line,
+                "error",
+                "stage  ·  unsupported operation 'X'  (skipped)",
+                indent="  ",
+                leading_newline=True,
+            ),
+            capture(
+                lambda: console.print(
+                    f"\n  {symbol('error')} stage  ·  unsupported operation 'X'  (skipped)"
+                )
+            ),
+        )
+        self.assertEqual(
+            capture(
+                self.presenter.render_marked_line,
+                "success",
+                "stage  ·  allowed by permission policy (allow)",
+                style="success",
+                indent="  ",
+                leading_newline=True,
+            ),
+            capture(
+                lambda: console.print(
+                    f"\n  {symbol('success')} stage  ·  allowed by permission policy (allow)",
+                    style="success",
+                )
+            ),
+        )
+
+    def test_activity_and_theme_helpers_delegate(self) -> None:
+        from coding_agent.ui.console import console
+        from coding_agent.ui.theme import THEMES
+
+        sentinel = object()
+        with (
+            patch("coding_agent.ui.activity.activity", return_value=sentinel) as activity_mock,
+            patch("coding_agent.ui.activity.reset_thinking") as reset_mock,
+            patch("coding_agent.ui.activity.toggle_tool_activity", return_value=True) as toggle_mock,
+        ):
+            self.assertIs(self.presenter.activity("Investigating", "loop"), sentinel)
+            activity_mock.assert_called_once_with("Investigating", "loop")
+            self.presenter.reset_activity()
+            reset_mock.assert_called_once_with()
+            self.assertTrue(self.presenter.toggle_tool_activity("/activity"))
+            toggle_mock.assert_called_once_with("/activity")
+        name = next(iter(THEMES))
+        with patch.object(console, "push_theme") as push_mock:
+            self.presenter.apply_theme(name)
+        push_mock.assert_called_once()
+        args, kwargs = push_mock.call_args
+        self.assertEqual(len(args), 1)
+        self.assertIs(kwargs["inherit"], False)
+
     def test_streaming_non_visible_path_ignores_chunks_like_current_fallback(self) -> None:
         # Non-visible streaming wraps ui.activity and must not raise or
         # print when a terminal is not available.
         with self.presenter.streaming("Working title") as display:
             display.append("chunk")
             display.update(label="Receiving response", detail="Working title")
-        # Visible streaming on a non-terminal console also degrades to the
-        # activity spinner path (console.is_terminal is False in tests).
-        with self.presenter.streaming("Visible title", visible=True) as display:
-            display.append("chunk")
+        # Visible streaming on a non-terminal console matches the original
+        # branch: no spinner/live display is started and chunks are dropped.
+        with patch("coding_agent.ui.activity.activity") as activity_mock:
+            with self.presenter.streaming("Visible title", visible=True) as display:
+                display.append("chunk")
+            activity_mock.assert_not_called()
 
     def test_request_input_delegates_to_prompt_input(self) -> None:
         from coding_agent.ui import prompts
@@ -321,6 +434,323 @@ class LegacyDelegationTests(unittest.TestCase):
             )
         self.assertFalse(outcome.approved)
         self.assertIn("Permission required", output.getvalue())
+
+
+class GraphRecordingPresenterTests(unittest.TestCase):
+    """Graph nodes route visible output and streaming through the presenter."""
+
+    def setUp(self) -> None:
+        reset_presenter()
+        self.fake = FakePresentation()
+        set_presenter(self.fake)
+
+    def tearDown(self) -> None:
+        reset_presenter()
+
+    def test_chat_with_events_routes_visible_stream_chunks(self) -> None:
+        from coding_agent.graph import nodes
+
+        class FakeLLM:
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            def stream_chat(self, messages, *, log_section, on_content):
+                self.calls.append(("stream_chat", messages, log_section))
+                on_content("Hello ")
+                on_content("world")
+                return "Hello world"
+
+        llm = FakeLLM()
+        with patch.object(nodes, "emit_event"):
+            response = nodes._chat_with_events(
+                llm,
+                [{"role": "user", "content": "hi"}],
+                node="direct_response",
+                log_section="LLM Response",
+                stream_visible=True,
+            )
+        self.assertEqual(response, "Hello world")
+        self.assertEqual(llm.calls[0][0], "stream_chat")
+        self.assertIn(("streaming", "Response", True), self.fake.calls)
+        self.assertIn(("__enter__",), self.fake.calls)
+        self.assertIn(("append", "Hello "), self.fake.calls)
+        self.assertIn(("append", "world"), self.fake.calls)
+        self.assertIn(("__exit__", (None, None, None)), self.fake.calls)
+
+    def test_chat_with_events_non_visible_updates_activity_and_streams(self) -> None:
+        from coding_agent.graph import nodes
+
+        class FakeLLM:
+            def stream_chat(self, messages, *, log_section, on_content):
+                on_content("hidden chunk")
+                return "final"
+
+        with patch.object(nodes, "emit_event"):
+            response = nodes._chat_with_events(
+                FakeLLM(),
+                [],
+                node="agent_loop",
+                log_section="LLM Agent Loop",
+                stream_visible=False,
+            )
+        self.assertEqual(response, "final")
+        self.assertIn(("streaming", "Agent Loop", False), self.fake.calls)
+        self.assertIn(("append", "hidden chunk"), self.fake.calls)
+        self.assertIn(
+            ("update", "Receiving response", "Agent Loop"), self.fake.calls
+        )
+
+    def test_chat_with_events_falls_back_to_chat_without_stream_chat(self) -> None:
+        from coding_agent.graph import nodes
+
+        class FakeLLM:
+            def chat(self, messages, *, log_section):
+                return "non-streamed"
+
+        with patch.object(nodes, "emit_event"):
+            response = nodes._chat_with_events(
+                FakeLLM(),
+                [],
+                node="direct_response",
+                log_section="LLM Response",
+                stream_visible=True,
+            )
+        self.assertEqual(response, "non-streamed")
+        self.assertIn(("streaming", "Response", False), self.fake.calls)
+
+    def test_final_report_conversation_reply_and_error_use_presenter(self) -> None:
+        from coding_agent.graph import nodes
+
+        with patch.object(nodes, "emit_event"):
+            nodes.final_report(
+                AgentState(
+                    request_intent="conversation",
+                    direct_response="Hello there!",
+                    execution_status="completed",
+                )
+            )
+            nodes.final_report(
+                AgentState(
+                    request_intent="conversation",
+                    direct_response="",
+                    execution_status="conversation_failed: provider unavailable",
+                )
+            )
+        self.assertIn(("render_response", "Hello there!", ""), self.fake.calls)
+        self.assertIn(
+            ("render_error", "provider unavailable"), self.fake.calls
+        )
+        self.assertNotIn("render_task_summary", [c[0] for c in self.fake.calls])
+
+    def test_final_report_project_findings_and_summary_use_presenter(self) -> None:
+        from coding_agent.graph import nodes
+
+        state = AgentState(
+            agent_mode="plan",
+            agent_findings="Investigated the parser and found the issue.",
+            execution_status="agent_loop_complete",
+            validation_status="passed",
+        )
+        with patch.object(nodes, "emit_event"):
+            nodes.final_report(state)
+        self.assertIn(
+            (
+                "render_response",
+                "Investigated the parser and found the issue.",
+                "Plan response",
+            ),
+            self.fake.calls,
+        )
+        self.assertIn(("render_task_summary", state), self.fake.calls)
+
+    def test_validate_changes_verification_output_uses_presenter(self) -> None:
+        import tempfile
+
+        from coding_agent.graph import nodes
+        from coding_agent.verification import VerificationReport
+
+        report = VerificationReport(
+            steps=[
+                {"name": "syntax", "status": "passed", "detail": ""},
+                {"name": "tests", "status": "failed", "detail": ""},
+                {"name": "lint", "status": "skipped", "detail": ""},
+            ],
+            diff="diff",
+            diff_files=2,
+            errors=[],
+            tests_executed=True,
+            tests_status="failed",
+            lint_status="skipped",
+            lint_results="",
+            test_results="tests failed",
+            tests_scope="project",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state = AgentState(project_directory=temp_dir)
+            with (
+                patch.object(nodes, "verify_changes", return_value=report),
+                patch.object(nodes, "emit_event"),
+            ):
+                nodes.validate_changes(state)
+        outputs = [c for c in self.fake.calls if c[0] == "command_output"]
+        texts = [c[1] for c in outputs]
+        self.assertIn(("status", "Verifying changed files", "running"), self.fake.calls)
+        self.assertTrue(any("Verification: 1 passed, 1 failed, 1 skipped" in t for t in texts))
+        self.assertTrue(any("Tests: failed (executed)" in t for t in texts))
+        self.assertTrue(any("Lint/format: skipped" in t for t in texts))
+        self.assertTrue(any("Diff: generated for 2 file(s)" in t for t in texts))
+
+    def test_agent_loop_activity_and_tool_activity_use_presenter(self) -> None:
+        from types import SimpleNamespace
+
+        from coding_agent.graph import nodes
+        from coding_agent.runtime.agent_loop import AgentLoopStatus
+
+        entries = [
+            {
+                "group": "reads",
+                "label": "read file",
+                "target": "app.py",
+                "status": "completed",
+            }
+        ]
+        result = SimpleNamespace(
+            steps=1,
+            tool_activity=entries,
+            context_compactions=0,
+            context_tokens=0,
+            change_journal=None,
+            change_summary=[],
+            inspected_files=[],
+            modified_files=[],
+            deleted_paths=[],
+            findings="",
+            session_allowlist=[],
+            denials=[],
+            status=AgentLoopStatus.COMPLETE,
+            outcome="",
+            error="",
+            tool_calls=1,
+        )
+        state = AgentState(agent_mode="explore")
+        with (
+            patch.object(nodes, "LLMClient", return_value=object()),
+            patch.object(nodes, "run_agent_loop", return_value=result),
+            patch.object(nodes, "emit_event"),
+        ):
+            nodes.agent_loop(state)
+        self.assertIn(("activity", "Investigating", "agent loop"), self.fake.calls)
+        self.assertIn(("render_tool_activity", entries), self.fake.calls)
+
+    def test_user_input_commands_use_presenter_clear_and_command_output(self) -> None:
+        from coding_agent.graph import nodes
+
+        state = AgentState()
+        with patch.object(
+            nodes, "prompt_input", side_effect=["/clear", "/exit"]
+        ):
+            result = nodes.user_input(state)
+        self.assertEqual(result.execution_status, "exited")
+        self.assertIn(("position_composer",), self.fake.calls)
+        self.assertIn(("clear",), self.fake.calls)
+        self.assertIn(("command_output", "Goodbye.", "muted"), self.fake.calls)
+
+    def test_user_input_task_routes_reset_activity_and_messages(self) -> None:
+        from coding_agent.graph import nodes
+
+        state = AgentState()
+        with (
+            patch.object(nodes, "prompt_input", return_value="fix app.py"),
+            patch.object(nodes, "reset_events"),
+            patch.object(nodes, "emit_event"),
+        ):
+            result = nodes.user_input(state)
+        self.assertEqual(result.user_request, "fix app.py")
+        self.assertIn(("reset_activity",), self.fake.calls)
+        self.assertIn(("begin_conversation",), self.fake.calls)
+        self.assertIn(("render_user_message", "fix app.py"), self.fake.calls)
+
+
+class CliRecordingPresenterTests(unittest.TestCase):
+    """Interactive CLI chrome and session notices use the presenter."""
+
+    def setUp(self) -> None:
+        reset_presenter()
+        self.fake = FakePresentation()
+        set_presenter(self.fake)
+
+    def tearDown(self) -> None:
+        reset_presenter()
+
+    def test_cli_header_and_loop_use_presenter_without_stdout(self) -> None:
+        from types import SimpleNamespace
+
+        from coding_agent import cli
+
+        class FakeGraph:
+            def get_state(self, config):
+                return SimpleNamespace(next=(), values={})
+
+            def invoke(self, state, config=None):
+                return SimpleNamespace(execution_status="exited")
+
+        with (
+            patch.object(cli, "PERSIST_SESSIONS", False),
+            patch.object(cli, "graph", FakeGraph()),
+            patch.object(cli, "set_session_id"),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            code = cli._run_interactive_agent()
+        self.assertEqual(code, 0)
+        self.assertEqual(output.getvalue(), "")
+        headers = [c for c in self.fake.calls if c[0] == "render_header"]
+        self.assertEqual(len(headers), 1)
+        self.assertEqual(headers[0][1], str(Path.cwd()))
+        self.assertTrue(headers[0][3])
+
+    def test_cli_persistent_session_notices_use_presenter(self) -> None:
+        from types import SimpleNamespace
+
+        from coding_agent import cli
+
+        for existing, expected in (
+            (True, "Resuming session demo-session."),
+            (False, "Session demo-session"),
+        ):
+            with self.subTest(existing=existing):
+                reset_presenter()
+                fake = FakePresentation()
+                set_presenter(fake)
+
+                class FakeGraph:
+                    def get_state(self, config):
+                        return SimpleNamespace(next=(), values={})
+
+                    def invoke(self, state, config=None):
+                        return SimpleNamespace(execution_status="exited")
+
+                class FakeSaver:
+                    def has_thread(self, session_id):
+                        return existing
+
+                with (
+                    patch.object(cli, "PERSIST_SESSIONS", True),
+                    patch.object(cli, "session_checkpoint_path", return_value=Path("unused")),
+                    patch.object(cli, "build_checkpoint_saver", return_value=FakeSaver()),
+                    patch.object(cli, "build_graph", return_value=FakeGraph()),
+                    patch.object(cli, "set_session_id"),
+                    patch.object(cli, "emit_event"),
+                    redirect_stdout(io.StringIO()) as output,
+                ):
+                    code = cli._run_interactive_agent(session_id="demo-session")
+                self.assertEqual(code, 0)
+                self.assertEqual(output.getvalue(), "")
+                notices = [
+                    c for c in fake.calls
+                    if c[0] == "command_output" and expected in c[1]
+                ]
+                self.assertTrue(notices)
+                self.assertEqual(notices[0][2], "muted")
 
 
 class FakePresentationTests(unittest.TestCase):
@@ -375,6 +805,47 @@ class FakePresentation:
 
     def status(self, message, kind="info"):
         self.calls.append(("status", message, kind))
+
+    def render_section(self, title, *, style="primary"):
+        self.calls.append(("render_section", title, style))
+
+    def render_marked_line(
+        self,
+        marker,
+        text,
+        *,
+        style="",
+        indent="",
+        leading_newline=False,
+    ):
+        self.calls.append(
+            ("render_marked_line", marker, text, style, indent, leading_newline)
+        )
+
+    def activity(self, label="Working", detail=""):
+        self.calls.append(("activity", label, detail))
+        calls = self.calls
+
+        class _Activity:
+            def __enter__(self):
+                calls.append(("activity_enter",))
+                return self
+
+            def __exit__(self, *exc_info):
+                calls.append(("activity_exit",))
+                return False
+
+        return _Activity()
+
+    def reset_activity(self):
+        self.calls.append(("reset_activity",))
+
+    def toggle_tool_activity(self, argument=""):
+        self.calls.append(("toggle_tool_activity", argument))
+        return True
+
+    def apply_theme(self, name):
+        self.calls.append(("apply_theme", name))
 
     def render_verification(self, state):
         self.calls.append(("render_verification", state))

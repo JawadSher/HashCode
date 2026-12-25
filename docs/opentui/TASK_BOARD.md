@@ -12,7 +12,7 @@ instruction.
 | TASK-002 | Establish supported OpenTUI runtime toolchain and renderer smoke test | A | TASK-001 | DONE |
 | TASK-003 | Harden JSONL protocol schema, validation, correlation IDs, and framing tests | B | TASK-001 | DONE |
 | TASK-004 | Add Python presentation interface and legacy Rich adapter | B | TASK-001 | DONE |
-| TASK-005 | Route graph rendering and visible streaming display through presentation | B | TASK-004 | TODO |
+| TASK-005 | Route graph rendering and visible streaming display through presentation | B | TASK-004 | DONE |
 | TASK-006 | Route interactive input, approvals, and confirmations through a request broker | B | TASK-004, TASK-005 | TODO |
 | TASK-007 | Extract slash command execution service preserving existing commands | B | TASK-005, TASK-006 | TODO |
 | TASK-008 | Emit tool lifecycle and agent status events at runtime boundaries | B | TASK-004 | TODO |

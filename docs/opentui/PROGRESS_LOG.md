@@ -204,3 +204,71 @@ actually created and verified.
 - **Next available task:** TASK-005 — Route graph rendering and visible
   streaming display through presentation (TASK-008 and TASK-009 are also
   dependency-eligible after TASK-004).
+
+## TASK-005 — Route graph rendering and visible streaming display through presentation
+
+- **Status:** DONE
+- **Completion date:** 2026-12-25
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Replaced direct Rich/UI rendering and streaming output in
+  `src/coding_agent/graph/nodes.py` with `get_presenter()` calls for migrated
+  paths: `status` wrapper (preserving the `nodes.status` patch target),
+  `user_input` prompt positioning/command outputs/help/theme/mode/thinking/
+  clear/activity reset/conversation frame/user message, `agent_loop`
+  transient activity and tool-activity summary, `_chat_with_events`
+  streaming via `StreamingDisplay`, proposal/approval-stage lines
+  (`render_section`, `render_markdown`, `render_marked_line`,
+  `command_output`), deletion preview failures, `validate_changes`
+  verification/test/lint/diff lines, undo listings/results/confirmation
+  output, `prepare_next_task` heading, and `final_report` response/error/task
+  summary. Business decisions, permissions, validation, state transitions,
+  prompt input hooks, command parsing, and event payloads are unchanged.
+  `_chat_with_events` now always routes `llm.stream_chat(..., on_content=...)`
+  visible chunks to `display.append` (and updates non-visible activity) with
+  no inline Rich `Live`/`Spinner`; fallback uses `llm.chat(...)` inside a
+  streaming context.
+- **Presentation/CLI changes:** Extended Rich-free `Presentation` interface
+  with `render_section`, `render_marked_line`, `activity`, `reset_activity`,
+  `toggle_tool_activity`, and `apply_theme`; implemented them in
+  `LegacyRichPresentation` as lazy delegation to existing `ui` helpers.
+  `_LegacyStreamingDisplay` preserves visible-terminal Rich Live+Spinner
+  output, visible non-terminal no-display chunk-drop behavior, and
+  non-visible activity fallback. Migrated `_run_interactive_agent` header and
+  session persistence/resume informational/error notices through the
+  presenter; CLI flags and distribution commands unchanged.
+- **Files changed/created:**
+  - `src/coding_agent/graph/nodes.py`
+  - `src/coding_agent/cli.py`
+  - `src/coding_agent/presentation/base.py`, `legacy.py`
+  - `tests/test_presentation.py`
+  - `docs/opentui/tasks/TASK-005.md`, `docs/opentui/TASK_BOARD.md`,
+    `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+    `docs/opentui/ARCHITECTURE.md`
+- **Tests executed:**
+  - `uv run python -m unittest tests.test_presentation -v` -> Ran 32 tests in
+    0.250s, OK, exit 0
+  - `uv run python -m unittest tests.test_presentation tests.test_ui
+    tests.test_llm_output tests.test_conversation_routing
+    tests.test_workflow_outcomes tests.test_cli_loop
+    tests.test_persistent_sessions tests.test_undo_command
+    tests.test_task_state_reset tests.test_architecture tests.test_agent_loop`
+    -> Ran 157 tests in 22.418s, OK, exit 0
+  - `uv run python -m unittest discover -s tests` -> Ran 559 tests in 149.673s,
+    OK (skipped=2), exit 0 (baseline 545; +14 new tests, no regressions)
+- **Architecture decisions:** Graph nodes and the interactive CLI chrome now
+  depend on `coding_agent.presentation.get_presenter()` rather than Rich/UI
+  render helpers. `presentation/base.py` stays Rich-free and is the only
+  interface callers use; `presentation/legacy.py` remains the sole lazy Rich/
+  prompt_toolkit adapter and only delegates. Prompt/approval request hooks
+  remain unchanged pending TASK-006; command parsing remains inline pending
+  TASK-007; runtime tool lifecycle events remain pending TASK-008.
+- **Known limitations / follow-ups:** Request hooks (`prompt_input`,
+  `ApprovalManager` confirmations) still call `coding_agent.ui` directly
+  (TASK-006); command extraction (TASK-007), runtime lifecycle events
+  (TASK-008), session service extraction (TASK-009), JSONL bridge/frontend
+  (TASK-010+) remain future work. TASK-028/029/030 remain TODO with unmet
+  dependencies; genuine Windows ARM64 renderer verification is tracked by
+  TASK-031 and no ARM64 support is claimed.
+- **Next available task:** TASK-006 — Route interactive input, approvals, and
+  confirmations through a request broker (TASK-008 and TASK-009 are also
+  dependency-eligible after TASK-004).
