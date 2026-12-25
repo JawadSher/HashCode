@@ -35,6 +35,18 @@ from ..tools.registry import (
     validate_tool_arguments,
 )
 from .evidence import CACHEABLE_TOOLS
+from .lifecycle import (
+    AGENT_STATUS_APPROVAL,
+    TOOL_OUTCOME_CANCELLED,
+    TOOL_OUTCOME_FAILED,
+    emit_agent_status,
+    emit_tool_end,
+    emit_tool_start,
+    emit_tool_update,
+    outcome_from_envelope,
+    resolve_presenter,
+    summarize_tool_call,
+)
 from .session import AgentSession
 
 _DELETE_TOOLS = {"delete_file", "delete_path", "delete_directory"}
@@ -449,8 +461,75 @@ def execute_tool_call(
     project_dir: str,
     session: AgentSession,
     timeout: int = TOOL_TIMEOUT_SECONDS,
+    presenter: Any = None,
 ) -> dict[str, Any]:
-    """Validate, authorize, execute, and normalize one tool call."""
+    """Validate, authorize, execute, and normalize one tool call.
+
+    The observable tool lifecycle (start/end with the stable ``call.id``
+    and a bounded, content-free summary/target) is reported through the
+    presentation layer as it happens. Lifecycle emission is strictly
+    additive: it never alters validation, permission, approval, or
+    execution behavior and never writes to the ``events.jsonl`` audit
+    log. ``presenter`` may be passed explicitly (used by
+    ``execute_tool_calls`` so parallel worker threads share the calling
+    thread's presenter); without it the active context presenter is used.
+    """
+    lifecycle_presenter = resolve_presenter(presenter)
+    summary, target = summarize_tool_call(call.name, call.arguments)
+    emit_tool_start(lifecycle_presenter, call.id, call.name, summary, target)
+    started_at = time.perf_counter()
+    try:
+        envelope = _execute_tool_call_core(
+            call,
+            registry=registry,
+            policy=policy,
+            project_dir=project_dir,
+            session=session,
+            timeout=timeout,
+            presenter=lifecycle_presenter,
+        )
+    except BaseException as exc:  # noqa: BLE001 - end event precedes propagation
+        outcome = (
+            TOOL_OUTCOME_CANCELLED
+            if isinstance(exc, KeyboardInterrupt)
+            else TOOL_OUTCOME_FAILED
+        )
+        emit_tool_end(
+            lifecycle_presenter,
+            call.id,
+            call.name,
+            summary=summary,
+            target=target,
+            outcome=outcome,
+            success=False,
+            duration_ms=int((time.perf_counter() - started_at) * 1000),
+        )
+        raise
+    success, outcome = outcome_from_envelope(envelope)
+    emit_tool_end(
+        lifecycle_presenter,
+        call.id,
+        call.name,
+        summary=summary,
+        target=target,
+        outcome=outcome,
+        success=success,
+        duration_ms=int((time.perf_counter() - started_at) * 1000),
+    )
+    return envelope
+
+
+def _execute_tool_call_core(
+    call: ToolCall,
+    *,
+    registry: ToolRegistry,
+    policy: PermissionPolicy,
+    project_dir: str,
+    session: AgentSession,
+    timeout: int = TOOL_TIMEOUT_SECONDS,
+    presenter: Any = None,
+) -> dict[str, Any]:
+    """Validate, authorize, and execute one tool call (lifecycle wrapper owns UI events)."""
     emit_event(
         "tool_call",
         tool=call.name,
@@ -693,6 +772,8 @@ def execute_tool_call(
                 )
 
     if permission.decision == ASK:
+        emit_tool_update(presenter, call.id, "approval required")
+        emit_agent_status(presenter, AGENT_STATUS_APPROVAL, call.name)
         preview, diff = _approval_context(spec, effective_arguments, project_dir)
         if preview and preview.get("_error"):
             error = str(preview.get("_error"))
@@ -954,6 +1035,7 @@ def _execute_read_segment(
     project_dir: str,
     session: AgentSession,
     timeout: int,
+    presenter: Any = None,
 ) -> list[dict[str, Any]]:
     """Execute one contiguous safe read-only segment, preserving call order."""
     if len(calls) == 1:
@@ -965,6 +1047,7 @@ def _execute_read_segment(
                 project_dir=project_dir,
                 session=session,
                 timeout=timeout,
+                presenter=presenter,
             )
         ]
 
@@ -979,6 +1062,7 @@ def _execute_read_segment(
                 project_dir=project_dir,
                 session=session,
                 timeout=timeout,
+                presenter=presenter,
             )
             for call in calls
         ]
@@ -1001,6 +1085,7 @@ def execute_tool_calls(
     project_dir: str,
     session: AgentSession,
     timeout: int = TOOL_TIMEOUT_SECONDS,
+    presenter: Any = None,
 ) -> list[dict[str, Any]]:
     """Execute a batch in order, parallelizing contiguous safe read segments.
 
@@ -1008,9 +1093,14 @@ def execute_tool_calls(
     barriers. Each preceding read segment is fully awaited before a barrier
     starts, and later read segments only start after the barrier completes, so
     reads never observe partial side effects and results keep call order.
+
+    The presenter is resolved once in the calling thread and passed down so
+    parallel worker threads report lifecycle events to the same presentation
+    surface (worker threads do not inherit the context presenter).
     """
     if not calls:
         return []
+    lifecycle_presenter = resolve_presenter(presenter)
 
     results: list[dict[str, Any]] = []
     index = 0
@@ -1040,6 +1130,7 @@ def execute_tool_calls(
                     project_dir=project_dir,
                     session=session,
                     timeout=timeout,
+                    presenter=lifecycle_presenter,
                 )
             )
             index = end
@@ -1053,6 +1144,7 @@ def execute_tool_calls(
                 project_dir=project_dir,
                 session=session,
                 timeout=timeout,
+                presenter=lifecycle_presenter,
             )
         )
         index += 1

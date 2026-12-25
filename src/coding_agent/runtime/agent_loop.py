@@ -34,6 +34,14 @@ from ..tools.registry import (
     truncate_tool_result,
     validate_tool_arguments,
 )
+from .lifecycle import (
+    AGENT_STATUS_IDLE,
+    AGENT_STATUS_RESPONDING,
+    AGENT_STATUS_THINKING,
+    AGENT_STATUS_TOOL,
+    emit_agent_status,
+    resolve_presenter,
+)
 from .session import AgentSession, CallAttempt
 from .tool_executor import (
     ToolCall,
@@ -108,6 +116,21 @@ _STATUS_OUTCOMES: dict[AgentLoopStatus, str] = {
     AgentLoopStatus.BLOCKED: "blocked",
     AgentLoopStatus.NEEDS_INPUT: "needs_input",
     AgentLoopStatus.INCOMPLETE: "incomplete",
+}
+
+# Terminal agent-status emission for each loop outcome (TASK-008). The loop
+# reports thinking/tool/responding/approval while running and one of these
+# when it finishes; values mirror ui/src/protocol.ts AgentStatus.
+_TERMINAL_AGENT_STATUS: dict[AgentLoopStatus, str] = {
+    AgentLoopStatus.COMPLETE: AGENT_STATUS_IDLE,
+    AgentLoopStatus.MAX_STEPS: AGENT_STATUS_IDLE,
+    AgentLoopStatus.DOOM_LOOP: AGENT_STATUS_IDLE,
+    AgentLoopStatus.CANCELLED: "cancelled",
+    AgentLoopStatus.LLM_ERROR: "error",
+    AgentLoopStatus.INVALID_RESPONSE: "error",
+    AgentLoopStatus.BLOCKED: AGENT_STATUS_IDLE,
+    AgentLoopStatus.NEEDS_INPUT: AGENT_STATUS_IDLE,
+    AgentLoopStatus.INCOMPLETE: AGENT_STATUS_IDLE,
 }
 
 _TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
@@ -400,10 +423,14 @@ def run_agent_loop(
     policy.agent_mode = resolved_mode
     tools = filter_tools_for_mode(tools, resolved_mode)
     tool_activity: list[dict[str, str]] = []
+    presenter = resolve_presenter()
 
     def _result(**kwargs: Any) -> AgentLoopResult:
         status = kwargs.get("status", AgentLoopStatus.COMPLETE)
         kwargs.setdefault("outcome", _STATUS_OUTCOMES.get(status, ""))
+        emit_agent_status(
+            presenter, _TERMINAL_AGENT_STATUS.get(status, AGENT_STATUS_IDLE)
+        )
         return AgentLoopResult(
             inspected_files=list(session.inspected_files),
             context_compactions=session.context_compactions,
@@ -593,6 +620,7 @@ def run_agent_loop(
                 str(message.get("role", "")) for message in session.messages
             ],
         )
+        emit_agent_status(presenter, AGENT_STATUS_THINKING, f"step {step}")
         try:
             if _accepts_registry(llm):
                 reply = llm.chat_with_tools(
@@ -650,6 +678,7 @@ def run_agent_loop(
         )
 
         if not raw_calls:
+            emit_agent_status(presenter, AGENT_STATUS_RESPONDING)
             text = content.strip()
             finish_reason = str(reply.get("finish_reason") or "").strip().lower()
             marker_outcome, display_text, had_marker = _parse_final_status_marker(
@@ -800,12 +829,14 @@ def run_agent_loop(
             )
 
         if executable:
+            emit_agent_status(presenter, AGENT_STATUS_TOOL)
             results = execute_tool_calls(
                 [call for _index, call in executable],
                 registry=registry,
                 policy=policy,
                 project_dir=project_dir_str,
                 session=session,
+                presenter=presenter,
             )
             for (index, _call), result in zip(executable, results):
                 results_by_index[index] = result

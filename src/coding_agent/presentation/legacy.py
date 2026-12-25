@@ -274,6 +274,42 @@ class LegacyRichPresentation:
     def streaming(self, title: str, *, visible: bool = False) -> StreamingDisplay:
         return _LegacyStreamingDisplay(self, title, visible=visible)
 
+    # --- live tool lifecycle and agent status (TASK-008) ---
+
+    def tool_start(
+        self, call_id: str, name: str, summary: str = "", target: str = ""
+    ) -> None:
+        from ..ui.activity import update_live_activity
+
+        detail = " ".join(part for part in (summary, target) if part)
+        update_live_activity(detail=detail[:120])
+
+    def tool_update(self, call_id: str, summary: str) -> None:
+        from ..ui.activity import update_live_activity
+
+        update_live_activity(detail=str(summary)[:120])
+
+    def tool_end(
+        self,
+        call_id: str,
+        name: str,
+        *,
+        summary: str = "",
+        target: str = "",
+        outcome: str = "completed",
+        success: bool = True,
+        duration_ms: int = 0,
+    ) -> None:
+        from ..ui.activity import update_live_activity
+
+        update_live_activity(detail="")
+
+    def set_agent_status(self, status: str, detail: str = "") -> None:
+        # The legacy spinner and terse status lines already communicate
+        # activity; agent-status changes stay silent so terminal output is
+        # unchanged. A JSONL adapter maps these to protocol `status` events.
+        return None
+
     # --- request hooks ---
 
     def request_composer_input(

@@ -408,3 +408,82 @@ actually created and verified.
   verification is tracked by TASK-031 and no ARM64 support is claimed.
 - **Next available task:** None until explicit user authorization; TASK-008,
   TASK-009, and TASK-010 are dependency-eligible after TASK-004/005/006/007.
+
+## TASK-008: Emit tool lifecycle and agent status events at runtime boundaries
+
+- **Status:** DONE (2026-12-25). No commit; changes remain in the working tree.
+- **What changed:**
+  - New `src/coding_agent/runtime/lifecycle.py`: canonical agent-status and
+    tool-outcome constants mirroring `ui/src/protocol.ts` (`AgentStatus`,
+    `ToolOutcome`), `resolve_presenter` (explicit or context presenter, never
+    raises), `summarize_tool_call` (humanized tool name + bounded 120-char
+    target from path/working_directory/command; never file contents, command
+    output, or private reasoning), `outcome_from_envelope`, and failure-proof
+    `emit_tool_start`/`emit_tool_update`/`emit_tool_end`/`emit_agent_status`
+    helpers that no-op when a presenter lacks the hooks.
+  - `presentation/base.py`: `Presentation` protocol gained `tool_start`,
+    `tool_update`, `tool_end` (kw-only summary/target/outcome/success/
+    duration_ms), and `set_agent_status`.
+  - `presentation/legacy.py`: legacy lifecycle methods update the active
+    spinner label/detail in place via new `ui.activity.update_live_activity`
+    (spinner and drawer behavior unchanged, no new printed output);
+    `set_agent_status` is a silent no-op.
+  - `runtime/tool_executor.py`: `execute_tool_call` became a lifecycle wrapper
+    around the renamed, otherwise unchanged `_execute_tool_call_core`; emits
+    start before validation and end (success/failure/denied/blocked, or
+    cancelled on KeyboardInterrupt) after the envelope returns. The ASK branch
+    emits `tool_update("approval required")` and `set_agent_status("approval")`
+    before the human decision. `execute_tool_calls`/`_execute_read_segment`
+    accept a presenter and pass it into parallel worker futures (worker threads
+    do not inherit the ContextVar presenter, so it is resolved once in the
+    calling thread and shared explicitly; per-call start->end ordering stays
+    consistent).
+  - `runtime/agent_loop.py`: resolves the presenter once per run; emits
+    `thinking` before each LLM call, `tool` before each batch, `responding` on
+    the no-tool final reply, and one terminal status per outcome through the
+    `_result` funnel (complete/max_steps/doom_loop/blocked/needs_input/
+    incomplete -> idle, llm_error/invalid_response -> error, cancelled ->
+    cancelled).
+  - Audit logging untouched: lifecycle emission never calls `emit_event`;
+    `events.jsonl` is neither read nor serialized for UI events; post-loop
+    `tool_activity` rendering unchanged.
+- **Files changed/created:**
+  - `src/coding_agent/runtime/lifecycle.py` (new)
+  - `src/coding_agent/runtime/tool_executor.py`
+  - `src/coding_agent/runtime/agent_loop.py`
+  - `src/coding_agent/presentation/base.py`
+  - `src/coding_agent/presentation/legacy.py`
+  - `src/coding_agent/ui/activity.py`
+  - `tests/test_lifecycle.py` (new, 16 tests)
+  - `tests/test_presentation.py`, `tests/test_commands.py` (fake presenters
+    implement the new protocol methods)
+  - `docs/opentui/tasks/TASK-008.md`, `docs/opentui/TASK_BOARD.md`,
+    `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+    `docs/opentui/ARCHITECTURE.md`
+- **Tests executed:**
+  - `uv run python -m unittest tests.test_lifecycle` -> 16 tests, OK.
+  - `uv run python -m unittest tests.test_runtime tests.test_agent_loop
+    tests.test_presentation tests.test_commands tests.test_ui
+    tests.test_architecture tests.test_permission_engine
+    tests.test_permissions` -> 194 tests, OK.
+  - `uv run python -m unittest discover -s tests` -> Ran 610 tests in
+    140.139s, OK (skipped=2) (baseline 594; +16 new tests, no regressions).
+- **Architecture decisions:** The runtime owns when observable events happen
+  (validation/permission/execution boundaries and loop stages); the
+  presentation layer owns how they are shown. Status/outcome values mirror
+  `protocol.ts` enums so a JSONL adapter can forward them verbatim. Emission
+  is strictly additive and best-effort: presenter failures never break tool
+  execution, and the legacy adapter reproduces current spinner/drawer
+  behavior with no new output. Parallel segments share the calling thread's
+  presenter explicitly because `ThreadPoolExecutor` workers do not inherit the
+  ContextVar presenter.
+- **Known limitations / follow-ups:** Repeated/blocked calls filtered by the
+  loop's repetition guard emit no lifecycle events (still visible in the
+  post-loop drawer); `tool_update` currently fires only at the observable
+  approval-required stage. JSONL transport/correlation and backend protocol
+  event emission remain TASK-010/011; frontend tool/status components remain
+  TASK-022; session operations extraction remains TASK-009; TASK-028/029/030
+  remain TODO with unmet dependencies; genuine Windows ARM64 verification is
+  tracked by TASK-031 and no ARM64 support is claimed.
+- **Next available task:** None until explicit user authorization; TASK-009,
+  TASK-010, and TASK-011 are dependency-eligible after TASK-008.

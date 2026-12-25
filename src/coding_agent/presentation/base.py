@@ -228,6 +228,48 @@ class Presentation(Protocol):
         degrades to an activity spinner and ``append`` is a no-op.
         """
 
+    # --- live tool lifecycle and agent status (TASK-008) ---
+
+    def tool_start(
+        self, call_id: str, name: str, summary: str = "", target: str = ""
+    ) -> None:
+        """Report the start of one observable tool call.
+
+        ``call_id`` is the stable tool-call identifier correlating this
+        event with later ``tool_update``/``tool_end`` events. ``summary``
+        and ``target`` are bounded, content-free display fields.
+        """
+
+    def tool_update(self, call_id: str, summary: str) -> None:
+        """Report observable progress for a still-running tool call."""
+
+    def tool_end(
+        self,
+        call_id: str,
+        name: str,
+        *,
+        summary: str = "",
+        target: str = "",
+        outcome: str = "completed",
+        success: bool = True,
+        duration_ms: int = 0,
+    ) -> None:
+        """Report the end of one tool call.
+
+        ``outcome`` is one of ``completed``, ``failed``, ``denied``,
+        ``blocked``, or ``cancelled`` (mirrors the JSONL protocol's
+        ``tool_end`` payload); ``duration_ms`` covers the observable call
+        from start to end, including any approval wait.
+        """
+
+    def set_agent_status(self, status: str, detail: str = "") -> None:
+        """Report an agent status change.
+
+        ``status`` is one of ``idle``, ``thinking``, ``responding``,
+        ``tool``, ``approval``, ``error``, or ``cancelled``; ``detail``
+        is a short bounded label.
+        """
+
     # --- request hooks (blocking until answered) ---
     #
     # Typed request/response methods are the primary contract used by the

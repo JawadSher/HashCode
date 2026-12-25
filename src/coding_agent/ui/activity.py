@@ -125,6 +125,21 @@ def pause_activities() -> Iterator[None]:
                     current._paused.clear()
 
 
+def update_live_activity(
+    *, label: str | None = None, detail: str | None = None
+) -> None:
+    """Update the label/detail of every active spinner in place.
+
+    Used by the live tool-lifecycle presentation hooks so the current
+    observable tool call is reflected by the existing spinner without any
+    new printed output. Safe while activities are paused for input.
+    """
+    with _activity_pause_lock:
+        activities = list(_active_activities)
+    for current in activities:
+        current.update(label=label, detail=detail)
+
+
 class ThinkingDrawer:
     """Show a safe work-phase label without retaining private reasoning."""
 

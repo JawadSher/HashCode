@@ -1,7 +1,7 @@
 # TASK-008: Emit tool lifecycle and agent status events at runtime boundaries
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Expose real tool execution lifecycle (start/progress/end) and agent status
@@ -55,33 +55,100 @@ spinners around calls. The frontend needs real-time tool and status updates.
 - Presentation hooks must be optional/no-op safe in tests that do not set one.
 
 ## Acceptance Criteria
-- [ ] Tool lifecycle hooks fire for success, failure, denial, and approval
+- [x] Tool lifecycle hooks fire for success, failure, denial, and approval
       rejection paths with stable IDs and bounded summaries.
-- [ ] Agent status updates fire at observable stages.
-- [ ] `events.jsonl` contents/redaction are unaffected, and `events.jsonl` is
+- [x] Agent status updates fire at observable stages.
+- [x] `events.jsonl` contents/redaction are unaffected, and `events.jsonl` is
       not read/serialized for UI events.
-- [ ] Legacy CLI rendering still passes existing tests.
-- [ ] New recording-presenter tests verify lifecycle ordering and content.
+- [x] Legacy CLI rendering still passes existing tests.
+- [x] New recording-presenter tests verify lifecycle ordering and content.
 
 ## Testing Requirements
-- [ ] Add tests with a recording presentation and fake/real registry tool calls
+- [x] Add tests with a recording presentation and fake/real registry tool calls
       covering success, failure, permission denial, and approval rejection.
-- [ ] Run existing runtime, tool executor, approval, and UI activity tests.
-- [ ] Run full Python suite if event/plumbing changes are broad.
+- [x] Run existing runtime, tool executor, approval, and UI activity tests.
+- [x] Run full Python suite if event/plumbing changes are broad.
 
 ## Implementation Notes
-Not started.
+- New `runtime/lifecycle.py` owns emission semantics: canonical status/outcome
+  constants mirroring `ui/src/protocol.ts` (`AgentStatus`, `ToolOutcome`),
+  `resolve_presenter` (explicit or context presenter, never raises),
+  `summarize_tool_call` (humanized tool name + bounded 120-char target from
+  path/working_directory/command; never file contents), `outcome_from_envelope`
+  (success -> completed, denied -> denied, repeated/limit_exceeded -> blocked,
+  else failed), and failure-proof `emit_tool_start`/`emit_tool_update`/
+  `emit_tool_end`/`emit_agent_status` helpers that no-op on missing hooks and
+  swallow presenter errors.
+- `Presentation` protocol (presentation/base.py) gained `tool_start`,
+  `tool_update`, `tool_end` (kw-only summary/target/outcome/success/
+  duration_ms), and `set_agent_status`. Values mirror the protocol.ts payload
+  enums so a JSONL adapter can forward them directly.
+- `runtime/tool_executor.py`: `execute_tool_call` is now a lifecycle wrapper
+  around the renamed `_execute_tool_call_core`. It emits tool_start before
+  validation, tool_end after the envelope returns (or on exception with
+  cancelled/failed outcome), and passes the presenter into the core so the ASK
+  branch emits `tool_update("approval required")` plus
+  `set_agent_status("approval")` before the human decision. All existing
+  validation/permission/approval/execution/audit code paths are unchanged.
+- `execute_tool_calls`/`_execute_read_segment` accept and forward a presenter.
+  The presenter is resolved ONCE in the calling thread and passed explicitly
+  into parallel worker futures, because `ThreadPoolExecutor` workers do not
+  inherit the ContextVar presenter; per-call start->end ordering stays
+  consistent across interleaved parallel reads.
+- `runtime/agent_loop.py` resolves the presenter once per run and emits
+  `thinking` before each LLM call, `tool` before each tool batch,
+  `responding` when a no-tool final reply arrives, and one terminal status
+  per outcome in the `_result` funnel (idle/error/cancelled; max_steps,
+  doom_loop, blocked, needs_input, incomplete -> idle).
+- Legacy adapter (`presentation/legacy.py`): `tool_start`/`tool_update`/
+  `tool_end` update active spinner labels/details in place via the new
+  `ui.activity.update_live_activity` (no new printed output; spinner and
+  drawer behavior unchanged); `set_agent_status` is a silent no-op.
+- Audit logging untouched: lifecycle emission never calls `emit_event`, and
+  `events.jsonl` is neither read nor serialized for UI events. The post-loop
+  `tool_activity` summary rendering in the graph node is unchanged.
+- Test doubles updated: `FakePresentation` (tests/test_presentation.py) and
+  `RecordingPresentation` (tests/test_commands.py) implement the four new
+  protocol methods so runtime-checkable protocol conformance still holds.
 
 ## Files Changed
-None yet.
+- `src/coding_agent/runtime/lifecycle.py` (new)
+- `src/coding_agent/runtime/tool_executor.py`
+- `src/coding_agent/runtime/agent_loop.py`
+- `src/coding_agent/presentation/base.py`
+- `src/coding_agent/presentation/legacy.py`
+- `src/coding_agent/ui/activity.py`
+- `tests/test_lifecycle.py` (new)
+- `tests/test_presentation.py`, `tests/test_commands.py` (fake presenter
+  protocol methods)
+- `docs/opentui/tasks/TASK-008.md`, `docs/opentui/TASK_BOARD.md`,
+  `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+  `docs/opentui/ARCHITECTURE.md`
 
 ## Test Results
-Not run yet.
+- `uv run python -m unittest tests.test_lifecycle` -> 16 tests, OK (success,
+  failure, mode/permission denial, unknown tool, invalid arguments, approval
+  rejection with update/status ordering, content-leak guard, bounded target,
+  parallel per-call start/end ordering, presenter-less silence, legacy spinner
+  update/no-output, loop thinking/tool/responding/idle + error + cancelled).
+- `uv run python -m unittest tests.test_runtime tests.test_agent_loop
+  tests.test_presentation tests.test_commands tests.test_ui
+  tests.test_architecture tests.test_permission_engine
+  tests.test_permissions` -> 194 tests, OK.
+- `uv run python -m unittest discover -s tests` -> 610 tests in 140.139s,
+  OK (skipped=2) (baseline 594; +16 new tests, no regressions).
 
 ## Remaining Issues
-Pending implementation.
+- Repeated/blocked calls filtered by the loop's repetition guard never reach
+  the executor and therefore emit no lifecycle events; they remain visible in
+  the existing post-loop `tool_activity` drawer (and the loop still emits
+  agent status around them). The `tool_update` progress event currently fires
+  only at the observable approval-required stage; no other per-tool progress
+  exists in the runtime yet.
+- No JSONL emission yet: `tool_start`/`tool_update`/`tool_end`/`status` frames
+  for the frontend are TASK-010/011; frontend components are TASK-022.
 
 ## Completion
-- Status: TODO
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-25
 - Commit: none

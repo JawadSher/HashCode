@@ -4,7 +4,7 @@ This document separates the **verified current architecture** from the
 **target architecture**. Nothing under "Target architecture" is implemented
 unless it also appears under "Current implemented state".
 
-## Current implemented state (updated through TASK-007)
+## Current implemented state (updated through TASK-008)
 
 ### Runtime and entrypoint
 
@@ -33,7 +33,25 @@ unless it also appears under "Current implemented state".
 - `runtime/agent_loop.py` implements the dynamic LLM/tool loop. It delegates
   tool validation, permissions, approvals, and execution to
   `runtime/tool_executor.py`; it collects `tool_activity` entries and returns
-  them to the graph node, which renders them after the loop.
+  them to the graph node, which renders them after the loop. It also reports
+  observable agent status changes (thinking/tool/responding plus one terminal
+  status per outcome) through the presentation layer (TASK-008).
+- `runtime/lifecycle.py` (TASK-008) owns live lifecycle emission semantics:
+  status/outcome constants mirroring `ui/src/protocol.ts`, bounded
+  content-free tool summaries (humanized tool name + 120-char target; never
+  file contents, command output, or private reasoning), envelope-to-outcome
+  mapping, and failure-proof emitters that resolve the active presenter and
+  no-op safely. It never touches `events.jsonl`.
+- `runtime/tool_executor.py` validates, authorizes, and executes each tool
+  call and additionally reports its observable lifecycle as it happens
+  (TASK-008): `tool_start` before validation, a `tool_update` +
+  agent-status `approval` report in the ASK branch before the human decision,
+  and `tool_end` with outcome `completed|failed|denied|blocked|cancelled` and
+  duration after the envelope returns (stable `ToolCall.id` correlates
+  start/update/end; the validation/permission/execution paths themselves are
+  unchanged). `execute_tool_calls` resolves the presenter once in the calling
+  thread and passes it into parallel read-worker futures because
+  `ThreadPoolExecutor` threads do not inherit the ContextVar presenter.
 - `runtime/commands.py` owns slash-command metadata, parsing, help, and
   execution (`CommandService`) with structured `CommandResult` outcomes; the
   graph's `user_input` node delegates slash-command input to it, while
@@ -71,7 +89,7 @@ unless it also appears under "Current implemented state".
   by `runtime/commands.py::CommandService`; `user_input` delegates each input
   line to the service and keeps the legacy prompt-input/theme/mode seams.
 
-### Presentation boundary implemented by TASK-004, used by TASK-005/006/007
+### Presentation boundary implemented by TASK-004, used by TASK-005/006/007/008
 
 - Package `src/coding_agent/presentation/` provides the neutral Python
   presentation boundary. Graph nodes (`graph/nodes.py`), `ApprovalManager`
@@ -89,10 +107,15 @@ unless it also appears under "Current implemented state".
     `render_verification`, `render_task_summary`, `render_final_report`,
     `render_tool_activity`, `render_command_palette`, `render_approval`,
     `command_output`, `streaming(title, visible)`, legacy request hooks
-    `request_input` / `request_approval`, and typed blocking request hooks
+    `request_input` / `request_approval`, typed blocking request hooks
     `request_composer_input`, `request_run_approval`,
     `request_operation_approval`, `request_deletion_confirmation`, and
-    `request_undo_confirmation`.
+    `request_undo_confirmation`, plus live lifecycle hooks (TASK-008)
+    `tool_start {call_id,name,summary,target}`,
+    `tool_update {call_id,summary}`,
+    `tool_end {call_id,name,summary,target,outcome,success,duration_ms}`, and
+    `set_agent_status {status,detail}` whose value enums mirror
+    `ui/src/protocol.ts` (`AgentStatus`, `ToolOutcome`).
   - Typed request/result models (`presentation/requests.py`, Rich-free frozen
     dataclasses with unique stable `request_id`s): `ComposerInputRequest`/
     `Result`, `RunApprovalRequest`/`Result`, `OperationApprovalRequest`/`Result`
@@ -126,7 +149,11 @@ unless it also appears under "Current implemented state".
   `request_input` delegates to `ui.prompts.prompt_input`. Typed request methods
   render/prompt through the same legacy helpers, pause activities for
   operation/deletion approvals, and convert `EOFError` to `eof=True` results;
-  no parsing or business decisions are duplicated.
+  no parsing or business decisions are duplicated. Live lifecycle hooks
+  (TASK-008) update the active spinner's label/detail in place via
+  `ui.activity.update_live_activity` — spinner and tool-activity drawer
+  behavior are unchanged with no new printed output — and `set_agent_status`
+  is a silent no-op.
 - `presentation/__init__.py` re-exports the interface, typed requests/results,
   broker, and presenter accessors; the adapter is exposed lazily via module
   `__getattr__` so importing the package does not load terminal libraries.
@@ -156,6 +183,25 @@ unless it also appears under "Current implemented state".
   the `theme_manager`/`THEMES`/`set_mode`/`emit_event`/`_undo_confirmation_answer`
   compatibility seams. Structured outputs/events let a future backend adapter
   observe outcomes without terminal access; no JSONL emitted yet (TASK-010+).
+- TASK-008 live lifecycle coverage: `runtime/lifecycle.py` provides the
+  emission helpers and canonical status/outcome values (mirroring
+  `protocol.ts`); `runtime/tool_executor.py::execute_tool_call` wraps the
+  unchanged validation/permission/execution core with `tool_start`/
+  `tool_update`/`tool_end` events using the stable `ToolCall.id` and bounded,
+  content-free summaries (outcome mapping: success -> completed, denied ->
+  denied, repeated/limit -> blocked, else failed; KeyboardInterrupt ->
+  cancelled), and the ASK branch reports the approval-required stage and an
+  `approval` agent status before the human decision.
+  `runtime/agent_loop.py` emits `thinking` before each LLM call, `tool`
+  before each batch, `responding` on the no-tool final reply, and one
+  terminal status per outcome (idle/error/cancelled) in its `_result` funnel.
+  `execute_tool_calls` resolves the presenter once in the calling thread and
+  passes it into parallel read-worker futures (worker threads do not inherit
+  the ContextVar presenter), keeping per-call start->end ordering consistent.
+  Lifecycle emission never writes to `events.jsonl` (audit log unchanged and
+  never read for UI events) and never alters tool, permission, approval, or
+  validation behavior. No JSONL frames are emitted yet (TASK-010/011); the
+  frontend consumes these via future backend adapters.
 - TASK-005 routing coverage: `graph/nodes.py` uses the presenter for the
   `status` wrapper (preserving `nodes.status` as a patch target), user-input
   prompt positioning/command outputs/help/theme/mode/thinking/clear/goodbye/
@@ -179,7 +225,14 @@ unless it also appears under "Current implemented state".
   typed delegation). `tests/test_commands.py` (15 tests) covers every slash
   command, invalid theme/mode input, aliases, structured continue/exit
   outcomes, presenter-routed `user_input` integration, and broker-backed
-  `/undo` confirmation from a worker thread.
+  `/undo` confirmation from a worker thread. `tests/test_lifecycle.py`
+  (16 tests, TASK-008) covers tool start/end ordering and content for
+  success, failure, permission/mode denial, unknown tool, invalid arguments,
+  and approval rejection (with the approval update/status preceding the end
+  event), content-leak guards and bounded targets, parallel per-call
+  start/end ordering with a shared presenter, presenter-less silence,
+  legacy spinner in-place updates, and loop status sequences
+  (thinking/tool/responding/idle, error, cancelled).
 
 ### Existing OpenTUI frontend (`ui/`)
 

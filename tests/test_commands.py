@@ -66,6 +66,30 @@ class RecordingPresentation:
     def reset_activity(self):
         self.calls.append(("reset_activity",))
 
+    def tool_start(self, call_id, name, summary="", target=""):
+        self.calls.append(("tool_start", call_id, name, summary, target))
+
+    def tool_update(self, call_id, summary):
+        self.calls.append(("tool_update", call_id, summary))
+
+    def tool_end(
+        self,
+        call_id,
+        name,
+        *,
+        summary="",
+        target="",
+        outcome="completed",
+        success=True,
+        duration_ms=0,
+    ):
+        self.calls.append(
+            ("tool_end", call_id, name, summary, target, outcome, success, duration_ms)
+        )
+
+    def set_agent_status(self, status, detail=""):
+        self.calls.append(("set_agent_status", status, detail))
+
     def render_user_message(self, message):
         self.calls.append(("render_user_message", message))
 
