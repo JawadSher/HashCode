@@ -103,11 +103,85 @@ class ApprovalManager:
         *,
         input_fn: Callable[[str], str] | None = None,
     ) -> ApprovalOutcome:
-        """Show the approval details and return an explicit outcome."""
+        """Show the approval details and return an explicit outcome.
+
+        With an injected ``input_fn`` (tests/legacy callers) the explicit
+        input source is used exactly as before. Otherwise the active
+        presentation adapter receives a typed request and returns the raw
+        answer, while this manager keeps all parsing and safety decisions.
+        """
+        if input_fn is None:
+            return self._prompt_via_presenter(request)
         from ..ui.activity import pause_activities
 
         with pause_activities():
             return self._prompt_paused(request, input_fn=input_fn)
+
+    def _prompt_via_presenter(self, request: ApprovalRequest) -> ApprovalOutcome:
+        """Route one approval through the active presentation request hooks."""
+        from ..presentation import get_presenter
+        from ..presentation.requests import (
+            DeletionConfirmationRequest,
+            OperationApprovalRequest,
+        )
+
+        presenter = get_presenter()
+        deletion_kind = _deletion_kind(request)
+        if deletion_kind is not None:
+            prompt, expected = _deletion_challenge(request, deletion_kind)
+            result = presenter.request_deletion_confirmation(
+                DeletionConfirmationRequest(
+                    approval=request,
+                    deletion_kind=deletion_kind,
+                    prompt=prompt,
+                    expected_text=expected,
+                    kind="danger",
+                )
+            )
+            if result.eof or result.cancelled:
+                return ApprovalOutcome(
+                    approved=False,
+                    scope=REJECTED,
+                    reason="Deletion was not confirmed.",
+                )
+            answer = (result.answer or "").strip()
+            if deletion_kind == "file":
+                approved = answer.lower() in _APPROVE_WORDS
+            else:
+                approved = answer == expected
+            return ApprovalOutcome(
+                approved=approved,
+                scope=ONCE if approved else REJECTED,
+                reason="" if approved else "Deletion was not confirmed.",
+            )
+
+        result = presenter.request_operation_approval(
+            OperationApprovalRequest(
+                approval=request,
+                prompt=_approval_question(request),
+                choices=("once", "session", "reject"),
+                kind="approval",
+            )
+        )
+        if result.eof:
+            return ApprovalOutcome(False, REJECTED, "Input closed before approval.")
+        if result.cancelled:
+            return ApprovalOutcome(False, REJECTED, "User rejected the operation.")
+        choice = (result.choice or "").strip().lower()
+        if choice in {"once", "approve_once", "approve-once", "approve", "yes"}:
+            return ApprovalOutcome(True, ONCE)
+        if choice in {"session", "allow_session", "allow-session", "always"}:
+            if self.allow_session_approval:
+                return ApprovalOutcome(True, SESSION)
+            return ApprovalOutcome(False, REJECTED, "User rejected the operation.")
+        if choice in {"reject", "reject_once", "reject-once", "deny", "no"}:
+            return ApprovalOutcome(False, REJECTED, "User rejected the operation.")
+        normalized = (result.answer or "").strip().lower()
+        if normalized in _APPROVE_WORDS:
+            return ApprovalOutcome(True, ONCE)
+        if self.allow_session_approval and normalized in _SESSION_WORDS:
+            return ApprovalOutcome(True, SESSION)
+        return ApprovalOutcome(False, REJECTED, "User rejected the operation.")
 
     def _prompt_paused(
         self,
@@ -116,21 +190,12 @@ class ApprovalManager:
         input_fn: Callable[[str], str] | None = None,
     ) -> ApprovalOutcome:
         """Render and collect approval while live activity is suspended."""
+        if input_fn is None:
+            return self._prompt_via_presenter(request)
         self._render(request)
         deletion_kind = _deletion_kind(request)
-        if input_fn is None:
-            from ..ui.prompts import prompt_input
-
-            kind = "danger" if deletion_kind else "approval"
-
-            def ask(text: str) -> str:
-                return prompt_input(text, kind=kind)
-
-        else:
-            ask = input_fn
-
         if deletion_kind:
-            approved = self._confirm_deletion(request, ask, deletion_kind)
+            approved = self._confirm_deletion(request, input_fn, deletion_kind)
             return ApprovalOutcome(
                 approved=approved,
                 scope=ONCE if approved else REJECTED,
@@ -138,10 +203,7 @@ class ApprovalManager:
             )
 
         try:
-            answer = ask(
-                f"\nAllow this {request.stage.replace('_', ' ')} stage? "
-                "yes / always / no: "
-            )
+            answer = input_fn(_approval_question(request))
         except EOFError:
             return ApprovalOutcome(False, REJECTED, "Input closed before approval.")
         normalized = (answer or "").strip().lower()
@@ -152,9 +214,9 @@ class ApprovalManager:
         return ApprovalOutcome(False, REJECTED, "User rejected the operation.")
 
     def _render(self, request: ApprovalRequest) -> None:
-        from ..ui.components import render_approval
+        from ..presentation import get_presenter
 
-        render_approval(request)
+        get_presenter().render_approval(request)
 
     def _confirm_deletion(
         self,
@@ -162,23 +224,41 @@ class ApprovalManager:
         ask: Callable[[str], str],
         deletion_kind: str,
     ) -> bool:
+        prompt, expected = _deletion_challenge(request, deletion_kind)
         try:
-            if deletion_kind == "project":
-                project_name = Path(request.project_dir or Path.cwd()).resolve().name
-                answer = ask(
-                    f"\nType DELETE and the project name '{project_name}' to delete "
-                    "the ENTIRE project folder: "
-                ).strip()
-                return answer == f"DELETE {project_name}"
-            if deletion_kind == "folder":
-                answer = ask(
-                    "\nType DELETE to permanently delete this folder and all its "
-                    "contents: "
-                ).strip()
-                return answer == "DELETE"
+            answer = ask(prompt).strip()
         except EOFError:
             return False
-        return _yes_no(ask, "\nDelete this file?  yes / no: ")
+        if deletion_kind == "file":
+            return answer.lower() in _APPROVE_WORDS
+        return answer == expected
+
+
+def _approval_question(request: ApprovalRequest) -> str:
+    return (
+        f"\nAllow this {request.stage.replace('_', ' ')} stage? "
+        "yes / always / no: "
+    )
+
+
+def _deletion_challenge(
+    request: ApprovalRequest, deletion_kind: str
+) -> tuple[str, str]:
+    """Return the exact prompt and expected confirmation text."""
+    if deletion_kind == "project":
+        project_name = Path(request.project_dir or Path.cwd()).resolve().name
+        return (
+            f"\nType DELETE and the project name '{project_name}' to delete "
+            "the ENTIRE project folder: ",
+            f"DELETE {project_name}",
+        )
+    if deletion_kind == "folder":
+        return (
+            "\nType DELETE to permanently delete this folder and all its "
+            "contents: ",
+            "DELETE",
+        )
+    return "\nDelete this file?  yes / no: ", ""
 
 
 def _yes_no(ask: Callable[[str], str], prompt: str) -> bool:

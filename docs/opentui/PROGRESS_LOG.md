@@ -272,3 +272,69 @@ actually created and verified.
 - **Next available task:** TASK-006 — Route interactive input, approvals, and
   confirmations through a request broker (TASK-008 and TASK-009 are also
   dependency-eligible after TASK-004).
+
+## TASK-006 — Route interactive input, approvals, and confirmations through a request broker
+
+- **Status:** DONE
+- **Completion date:** 2026-12-25
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Added typed input/approval request and result dataclasses
+  with unique stable `request_id`s in `presentation/requests.py`
+  (`ComposerInputRequest`/`Result`, `RunApprovalRequest`/`Result`,
+  `OperationApprovalRequest`/`Result`, `DeletionConfirmationRequest`/`Result`,
+  `UndoConfirmationRequest`/`Result`) and a thread-safe `RequestBroker` in
+  `presentation/broker.py` (register/resolve/cancel/cancel_all/close/wait,
+  resolve-before-wait, cancel/close wakeups, timeout and closed-broker errors).
+  Extended the Rich-free `Presentation` protocol and `LegacyRichPresentation`
+  with `request_composer_input`, `request_run_approval`,
+  `request_operation_approval`, `request_deletion_confirmation`, and
+  `request_undo_confirmation`. `ApprovalManager.prompt` routes through the
+  active presenter when no `input_fn` is injected, preserving exact prompt
+  text, `yes`/`always`/session parsing, `allow_session_approval`, rejection
+  reasons, preview-authoritative deletion stages (`DELETE` for folders, exact
+  `DELETE <project name>` for projects, yes/no for files), EOF/cancel denial,
+  and the injected-`input_fn` path. `nodes.user_input` composer input/run
+  approval and `nodes._undo_session_changes` confirmation use typed presenter
+  requests while preserving the module-level `nodes.prompt_input` patch seam
+  and `builtins.input` fallback. Legacy adapter still delegates to
+  `prompt_input`, `render_approval`, and `pause_activities`; counts
+  `EOFError` as `eof=True`. No approval path auto-approves.
+- **Files changed/created:**
+  - `src/coding_agent/presentation/requests.py`, `broker.py` (new)
+  - `src/coding_agent/presentation/base.py`, `legacy.py`, `__init__.py`
+  - `src/coding_agent/permissions/approval.py`
+  - `src/coding_agent/graph/nodes.py`
+  - `tests/test_presentation.py`
+  - `docs/opentui/tasks/TASK-006.md`, `docs/opentui/TASK_BOARD.md`,
+    `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+    `docs/opentui/ARCHITECTURE.md`
+- **Tests executed:**
+  - `uv run python -m unittest tests.test_presentation -v` -> Ran 52 tests, OK,
+    exit 0 (20 new broker/typed-request/worker-thread tests)
+  - `uv run python -m unittest tests.test_presentation tests.test_permissions
+    tests.test_permission_engine tests.test_undo_command
+    tests.test_delete_path tests.test_conversation_routing
+    tests.test_llm_output tests.test_persistent_sessions
+    tests.test_task_state_reset tests.test_workflow_outcomes tests.test_ui
+    tests.test_cli_loop tests.test_agent_modes tests.test_observability
+    tests.test_validation_loop tests.test_verification` -> Ran 284 tests in
+    26.157s, OK, exit 0
+  - `uv run python -m unittest discover -s tests` -> Ran 579 tests in 134.622s,
+    OK (skipped=2), exit 0 (baseline 559; +20 new tests, no regressions)
+- **Architecture decisions:** Typed request/result contracts live in
+  `presentation/requests.py` (Rich-free, frozen dataclasses with stable IDs,
+  preview/wrapped `ApprovalRequest` properties, structured `choice` plus raw
+  `answer`/flags). `RequestBroker` is transport-neutral and thread-safe for the
+  future JSONL bridge; no JSONL emission or child-process waiting was added
+  (TASK-010+). Python retains all business rules and parsing; presenters only
+  collect raw answers. Legacy adapter remains the sole lazy Rich/prompt_toolkit
+  boundary and still pauses activities for live approvals/deletions.
+- **Known limitations / follow-ups:** JSONL message emission/correlation and
+  child-process waiting remain TASK-010+; slash commands remain inline pending
+  TASK-007; runtime tool lifecycle events remain TASK-008; session operations
+  extraction remains TASK-009; TASK-028/029/030 remain TODO with unmet
+  dependencies; genuine Windows ARM64 renderer verification is tracked by
+  TASK-031 and no ARM64 support is claimed.
+- **Next available task:** TASK-007 — Extract slash command execution service
+  preserving existing commands (TASK-008, TASK-009, and TASK-010 are also
+  dependency-eligible now that TASK-004/005/006 are DONE).

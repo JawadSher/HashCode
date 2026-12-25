@@ -12,14 +12,35 @@ from __future__ import annotations
 
 import ast
 import io
+import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from coding_agent.permissions.approval import ApprovalRequest
+from coding_agent.permissions.approval import (
+    ONCE,
+    REJECTED,
+    SESSION,
+    ApprovalManager,
+    ApprovalRequest,
+)
 from coding_agent.presentation import (
+    ComposerInputRequest,
+    ComposerInputResult,
+    DeletionConfirmationRequest,
+    DeletionConfirmationResult,
+    OperationApprovalRequest,
+    OperationApprovalResult,
     Presentation,
+    RequestBroker,
+    RequestBrokerClosedError,
+    RequestCancelledError,
+    RequestTimeoutError,
+    RunApprovalRequest,
+    RunApprovalResult,
+    UndoConfirmationRequest,
+    UndoConfirmationResult,
     get_presenter,
     reset_presenter,
     set_presenter,
@@ -885,6 +906,38 @@ class FakePresentation:
     def __exit__(self, *exc_info):
         self.calls.append(("__exit__", exc_info))
 
+    def request_composer_input(
+        self, request: ComposerInputRequest
+    ) -> ComposerInputResult:
+        self.calls.append(("request_composer_input", request))
+        return ComposerInputResult(request_id=request.request_id, text="")
+
+    def request_run_approval(
+        self, request: RunApprovalRequest
+    ) -> RunApprovalResult:
+        self.calls.append(("request_run_approval", request))
+        return RunApprovalResult(request_id=request.request_id, answer="no")
+
+    def request_operation_approval(
+        self, request: OperationApprovalRequest
+    ) -> OperationApprovalResult:
+        self.calls.append(("request_operation_approval", request))
+        return OperationApprovalResult(request_id=request.request_id, answer="no")
+
+    def request_deletion_confirmation(
+        self, request: DeletionConfirmationRequest
+    ) -> DeletionConfirmationResult:
+        self.calls.append(("request_deletion_confirmation", request))
+        return DeletionConfirmationResult(
+            request_id=request.request_id, answer=""
+        )
+
+    def request_undo_confirmation(
+        self, request: UndoConfirmationRequest
+    ) -> UndoConfirmationResult:
+        self.calls.append(("request_undo_confirmation", request))
+        return UndoConfirmationResult(request_id=request.request_id, answer="no")
+
     def request_input(self, prompt, *, kind="input"):
         self.calls.append(("request_input", prompt, kind))
         return ""
@@ -894,6 +947,864 @@ class FakePresentation:
         from coding_agent.permissions.approval import ApprovalOutcome
 
         return ApprovalOutcome(approved=False)
+
+
+class ScriptedBrokerPresentation(FakePresentation):
+    """Fake broker double returning scripted typed request results."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.queues: dict[str, list] = {
+            "composer": [],
+            "run": [],
+            "operation": [],
+            "deletion": [],
+            "undo": [],
+        }
+        self.requests: dict[str, list] = {key: [] for key in self.queues}
+
+    def _consume(self, key: str, request):
+        self.requests[key].append(request)
+        self.calls.append((f"request_{key}", request))
+        queue = self.queues[key]
+        if not queue:
+            return None
+        item = queue.pop(0)
+        if callable(item) and not isinstance(item, BaseException):
+            item = item(request)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def _coerce(self, result_cls, request, item, *, field: str, default: str):
+        if item is None:
+            return result_cls(request_id=request.request_id, **{field: default})
+        if isinstance(item, result_cls):
+            return item
+        if isinstance(item, str):
+            return result_cls(request_id=request.request_id, **{field: item})
+        if isinstance(item, dict):
+            values = dict(item)
+            values.setdefault("request_id", request.request_id)
+            return result_cls(**values)
+        return item
+
+    def request_composer_input(self, request):
+        return self._coerce(
+            ComposerInputResult,
+            request,
+            self._consume("composer", request),
+            field="text",
+            default="",
+        )
+
+    def request_run_approval(self, request):
+        return self._coerce(
+            RunApprovalResult,
+            request,
+            self._consume("run", request),
+            field="answer",
+            default="",
+        )
+
+    def request_operation_approval(self, request):
+        return self._coerce(
+            OperationApprovalResult,
+            request,
+            self._consume("operation", request),
+            field="answer",
+            default="",
+        )
+
+    def request_deletion_confirmation(self, request):
+        return self._coerce(
+            DeletionConfirmationResult,
+            request,
+            self._consume("deletion", request),
+            field="answer",
+            default="",
+        )
+
+    def request_undo_confirmation(self, request):
+        return self._coerce(
+            UndoConfirmationResult,
+            request,
+            self._consume("undo", request),
+            field="answer",
+            default="",
+        )
+
+
+def _approval_request(
+    *,
+    stage: str = "edit_file",
+    preview: dict | None = None,
+    project_dir: str | None = None,
+) -> ApprovalRequest:
+    return ApprovalRequest(
+        stage=stage,
+        tool_name="replace_text",
+        operation="REPLACE_TEXT",
+        description="Replace exact text in a project file.",
+        target="src/app.py",
+        arguments={"path": "src/app.py", "old_text": "old", "new_text": "new"},
+        reason="Modifying a project file requires explicit approval.",
+        preview=preview,
+        project_dir=project_dir,
+        diff="--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-old\n+new\n",
+        risk="write",
+    )
+
+
+class RequestBrokerTests(unittest.TestCase):
+    def test_resolve_before_wait_is_not_lost(self) -> None:
+        broker = RequestBroker()
+        broker.register("r1")
+        sentinel = object()
+        self.assertTrue(broker.resolve("r1", sentinel))
+        self.assertEqual(broker.pending_ids(), ("r1",))
+        self.assertIs(broker.wait("r1"), sentinel)
+        self.assertEqual(broker.pending_ids(), ())
+
+    def test_worker_thread_waits_for_another_threads_response(self) -> None:
+        import threading
+
+        broker = RequestBroker()
+        started = threading.Event()
+        results: list[object] = []
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                broker.register("worker-request")
+                started.set()
+                results.append(broker.wait("worker-request", timeout=5))
+            except BaseException as exc:  # noqa: BLE001 - test thread capture
+                errors.append(exc)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        self.assertTrue(started.wait(2))
+        self.assertEqual(broker.pending_ids(), ("worker-request",))
+        response = OperationApprovalResult(
+            request_id="worker-request", answer="always"
+        )
+        self.assertTrue(broker.resolve("worker-request", response))
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [response])
+
+    def test_cancel_unblocks_waiting_thread(self) -> None:
+        import threading
+
+        broker = RequestBroker()
+        started = threading.Event()
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            broker.register("cancel-me")
+            started.set()
+            try:
+                broker.wait("cancel-me", timeout=5)
+            except BaseException as exc:  # noqa: BLE001 - test thread capture
+                errors.append(exc)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        self.assertTrue(started.wait(2))
+        self.assertTrue(broker.cancel("cancel-me", "cancelled by test"))
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], RequestCancelledError)
+        self.assertIn("cancelled by test", str(errors[0]))
+        self.assertFalse(broker.resolve("cancel-me", "late"))
+        self.assertFalse(broker.cancel("cancel-me"))
+
+    def test_close_rejects_registration_and_cancels_pending(self) -> None:
+        broker = RequestBroker()
+        broker.register("pending")
+        broker.close("closed by test")
+        self.assertTrue(broker.closed)
+        with self.assertRaises(RequestBrokerClosedError):
+            broker.register("new")
+        with self.assertRaises(RequestCancelledError):
+            broker.wait("pending", timeout=1)
+        broker.close()
+        with self.assertRaises(RequestBrokerClosedError):
+            broker.wait("unknown", timeout=1)
+
+    def test_timeout_duplicates_and_unknown_ids(self) -> None:
+        broker = RequestBroker()
+        with self.assertRaises(ValueError):
+            broker.register("")
+        broker.register("r1")
+        with self.assertRaises(ValueError):
+            broker.register("r1")
+        with self.assertRaises(RequestTimeoutError):
+            broker.wait("r1", timeout=0.01)
+        self.assertFalse(broker.resolve("missing", "x"))
+        self.assertFalse(broker.cancel("missing"))
+        self.assertTrue(broker.resolve("r1", "answer"))
+        self.assertFalse(broker.resolve("r1", "again"))
+        self.assertEqual(broker.wait("r1"), "answer")
+
+    def test_request_ids_are_unique_and_echoed_in_results(self) -> None:
+        first = OperationApprovalRequest(approval=_approval_request())
+        second = OperationApprovalRequest(approval=_approval_request())
+        self.assertTrue(first.request_id.startswith("approval-"))
+        self.assertNotEqual(first.request_id, second.request_id)
+        result = OperationApprovalResult(
+            request_id=first.request_id, choice="once"
+        )
+        self.assertEqual(result.request_id, first.request_id)
+        self.assertEqual(
+            first.choices, ("once", "session", "reject")
+        )
+
+
+class TypedRequestRoutingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_presenter()
+        self.fake = ScriptedBrokerPresentation()
+        set_presenter(self.fake)
+
+    def tearDown(self) -> None:
+        reset_presenter()
+
+    def test_composer_and_run_approval_use_typed_presenter_requests(self) -> None:
+        from coding_agent.graph import nodes
+
+        self.fake.queues["composer"].append("fix app.py")
+        self.fake.queues["run"].append("yes")
+        state = AgentState()
+        with (
+            patch.object(nodes, "reset_events"),
+            patch.object(nodes, "emit_event"),
+            patch(
+                "builtins.input",
+                side_effect=AssertionError("terminal input must not be used"),
+            ),
+        ):
+            result = nodes.user_input(state)
+
+        self.assertEqual(result.user_request, "fix app.py")
+        self.assertEqual(result.approval_status, "approved")
+        composer_request = self.fake.requests["composer"][0]
+        self.assertIsInstance(composer_request, ComposerInputRequest)
+        self.assertEqual(composer_request.prompt, "\n")
+        self.assertEqual(composer_request.kind, "input")
+        self.assertTrue(composer_request.request_id)
+        run_request = self.fake.requests["run"][0]
+        self.assertIsInstance(run_request, RunApprovalRequest)
+        self.assertEqual(run_request.choices, ("yes", "no"))
+        self.assertEqual(run_request.kind, "approval")
+        self.assertIn("Allow targeted code modifications", run_request.prompt)
+        self.assertTrue(run_request.request_id)
+        self.assertNotEqual(
+            composer_request.request_id, run_request.request_id
+        )
+
+    def test_composer_eof_and_cancellation_use_typed_results(self) -> None:
+        from coding_agent.graph import nodes
+
+        self.fake.queues["composer"].append({"eof": True})
+        with (
+            patch.object(nodes, "reset_events"),
+            patch.object(nodes, "emit_event"),
+            patch(
+                "builtins.input",
+                side_effect=AssertionError("terminal input must not be used"),
+            ),
+        ):
+            eof_state = nodes.user_input(AgentState())
+        self.assertEqual(eof_state.execution_status, "exited")
+        self.assertEqual(eof_state.user_request, "")
+        self.assertIn(
+            ("command_output", "\nInput closed. Exiting.", "muted"),
+            self.fake.calls,
+        )
+
+        self.fake.queues["composer"].extend(
+            [{"cancelled": True}, "/exit"]
+        )
+        with (
+            patch.object(nodes, "reset_events"),
+            patch.object(nodes, "emit_event"),
+            patch(
+                "builtins.input",
+                side_effect=AssertionError("terminal input must not be used"),
+            ),
+        ):
+            cancelled_state = nodes.user_input(AgentState())
+        self.assertEqual(cancelled_state.execution_status, "exited")
+        self.assertEqual(len(self.fake.requests["composer"]), 3)
+
+    def test_run_approval_reject_eof_and_cancel_never_approve(self) -> None:
+        from coding_agent.graph import nodes
+
+        cases = [
+            ("no", "rejected"),
+            ("", "rejected"),
+            ({"eof": True}, "rejected"),
+            ({"cancelled": True}, "rejected"),
+            ("yes", "approved"),
+        ]
+        for response, expected in cases:
+            with self.subTest(response=response):
+                reset_presenter()
+                fake = ScriptedBrokerPresentation()
+                set_presenter(fake)
+                fake.queues["composer"].append("fix app.py")
+                fake.queues["run"].append(response)
+                with (
+                    patch.object(nodes, "reset_events"),
+                    patch.object(nodes, "emit_event"),
+                    patch(
+                        "builtins.input",
+                        side_effect=AssertionError(
+                            "terminal input must not be used"
+                        ),
+                    ),
+                ):
+                    result = nodes.user_input(AgentState())
+                self.assertEqual(result.approval_status, expected)
+                self.assertEqual(len(fake.requests["run"]), 1)
+
+    def test_operation_approval_once_session_and_reject_via_broker(self) -> None:
+        request = _approval_request()
+        cases = [
+            ("yes", True, ONCE, "approve"),
+            ("always", True, SESSION, "session"),
+            ("no", False, REJECTED, "reject"),
+            (
+                {"choice": "once"},
+                True,
+                ONCE,
+                "structured-once",
+            ),
+            (
+                {"choice": "session"},
+                True,
+                SESSION,
+                "structured-session",
+            ),
+            (
+                {"choice": "reject"},
+                False,
+                REJECTED,
+                "structured-reject",
+            ),
+        ]
+        for response, approved, scope, label in cases:
+            with self.subTest(label=label):
+                reset_presenter()
+                fake = ScriptedBrokerPresentation()
+                set_presenter(fake)
+                fake.queues["operation"].append(response)
+                outcome = ApprovalManager().prompt(request)
+                self.assertEqual(outcome.approved, approved)
+                self.assertEqual(outcome.scope, scope)
+                typed = fake.requests["operation"][0]
+                self.assertIsInstance(typed, OperationApprovalRequest)
+                self.assertEqual(typed.stage, "edit_file")
+                self.assertEqual(typed.tool_name, "replace_text")
+                self.assertEqual(typed.tool, "replace_text")
+                self.assertEqual(typed.preview, request.preview)
+                self.assertEqual(typed.diff, request.diff)
+                self.assertEqual(typed.reason, request.reason)
+                self.assertEqual(typed.choices, ("once", "session", "reject"))
+                self.assertIn("edit file stage?", typed.prompt)
+                self.assertTrue(typed.request_id)
+
+    def test_operation_approval_session_allowance_and_eof_cancel(self) -> None:
+        request = _approval_request()
+        cases = [
+            ("always", False, False, REJECTED, "session-not-allowed"),
+            (
+                {"choice": "session"},
+                False,
+                False,
+                REJECTED,
+                "structured-session-not-allowed",
+            ),
+            ({"eof": True}, True, False, REJECTED, "eof"),
+            ({"cancelled": True}, True, False, REJECTED, "cancelled"),
+        ]
+        for response, allow_session, approved, scope, label in cases:
+            with self.subTest(label=label):
+                reset_presenter()
+                fake = ScriptedBrokerPresentation()
+                set_presenter(fake)
+                fake.queues["operation"].append(response)
+                outcome = ApprovalManager(
+                    allow_session_approval=allow_session
+                ).prompt(request)
+                self.assertEqual(outcome.approved, approved)
+                self.assertEqual(outcome.scope, scope)
+                self.assertTrue(outcome.reason)
+
+        reset_presenter()
+        fake = ScriptedBrokerPresentation()
+        set_presenter(fake)
+        fake.queues["operation"].append({"eof": True})
+        eof_outcome = ApprovalManager().prompt(request)
+        self.assertEqual(eof_outcome.reason, "Input closed before approval.")
+        fake.queues["operation"].append({"cancelled": True})
+        cancelled_outcome = ApprovalManager().prompt(request)
+        self.assertEqual(
+            cancelled_outcome.reason, "User rejected the operation."
+        )
+
+    def test_policy_grants_session_allowlist_after_broker_session_choice(self) -> None:
+        from coding_agent.permissions import PermissionPolicy
+
+        self.fake.queues["operation"].append("always")
+        policy = PermissionPolicy(mode="ask")
+        outcome = policy.confirm_approval(_approval_request())
+        self.assertTrue(outcome.approved)
+        self.assertEqual(outcome.scope, SESSION)
+        self.assertIn("replace_text", policy.session_allowlist)
+
+    def test_request_approval_graph_uses_typed_operation_request(self) -> None:
+        import json
+
+        from coding_agent.graph import nodes
+
+        operations = [
+            {
+                "operation": "CREATE_FILE",
+                "path": "new.py",
+                "content": "NEW = True\n",
+                "approval_stage": "create_file",
+                "approval_reason": "Create a new module",
+            }
+        ]
+        self.fake.queues["operation"].append("always")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state = AgentState(
+                user_request="Create new.py",
+                project_directory=temp_dir,
+                proposed_changes="Create new.py",
+                approval_status="approved",
+            )
+            with (
+                patch(
+                    "coding_agent.graph.nodes.LLMClient.chat",
+                    return_value=json.dumps(operations),
+                ),
+                patch.object(nodes, "emit_event"),
+            ):
+                result = nodes.request_approval(state)
+
+        self.assertEqual(result.approval_status, "approved")
+        self.assertEqual(len(result.approved_operations), 1)
+        self.assertIn("create_file", result.session_allowlist)
+        typed = self.fake.requests["operation"][0]
+        self.assertEqual(typed.stage, "create_file")
+        self.assertEqual(typed.tool_name, "create_file")
+        self.assertEqual(typed.choices, ("once", "session", "reject"))
+        self.assertTrue(typed.diff)
+        self.assertTrue(typed.reason)
+        self.assertIn("create file stage?", typed.prompt)
+
+    def test_deletion_confirmation_stages_use_typed_broker_requests(self) -> None:
+        folder_preview = {
+            "is_directory": True,
+            "file_count": 2,
+            "directory_count": 0,
+            "total_bytes": 10,
+            "entries": [],
+            "truncated": False,
+        }
+        project_preview = {
+            "is_directory": True,
+            "is_project_root": True,
+            "file_count": 3,
+            "directory_count": 1,
+            "total_bytes": 100,
+            "entries": [],
+            "truncated": False,
+        }
+        file_preview = {"exists": True}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_dir = str(Path(temp_dir) / "my-project")
+
+            self.fake.queues["deletion"].append("yes")
+            file_outcome = ApprovalManager().prompt(
+                _approval_request(
+                    stage="delete_file", preview=file_preview
+                )
+            )
+            self.assertTrue(file_outcome.approved)
+            self.assertEqual(file_outcome.scope, ONCE)
+            file_request = self.fake.requests["deletion"][-1]
+            self.assertEqual(file_request.deletion_kind, "file")
+            self.assertEqual(
+                file_request.prompt, "\nDelete this file?  yes / no: "
+            )
+            self.assertEqual(file_request.expected_text, "")
+
+            self.fake.queues["deletion"].extend(
+                ["yes", "DELETE", "delete", {"eof": True}, {"cancelled": True}]
+            )
+            folder_outcomes = [
+                ApprovalManager().prompt(
+                    _approval_request(
+                        stage="delete_folder", preview=folder_preview
+                    )
+                )
+                for _ in range(5)
+            ]
+            self.assertEqual(
+                [outcome.approved for outcome in folder_outcomes],
+                [False, True, False, False, False],
+            )
+            folder_request = self.fake.requests["deletion"][-1]
+            self.assertEqual(folder_request.deletion_kind, "folder")
+            self.assertEqual(folder_request.expected_text, "DELETE")
+            self.assertIn("Type DELETE", folder_request.prompt)
+            self.assertTrue(
+                all(
+                    outcome.reason == "Deletion was not confirmed."
+                    for outcome in folder_outcomes
+                    if not outcome.approved
+                )
+            )
+
+            self.fake.queues["deletion"].extend(
+                ["DELETE my-project", "DELETE", "DELETE other"]
+            )
+            project_outcomes = [
+                ApprovalManager().prompt(
+                    _approval_request(
+                        stage="delete_project",
+                        preview=project_preview,
+                        project_dir=project_dir,
+                    )
+                )
+                for _ in range(3)
+            ]
+            self.assertEqual(
+                [outcome.approved for outcome in project_outcomes],
+                [True, False, False],
+            )
+            project_request = self.fake.requests["deletion"][-1]
+            self.assertEqual(project_request.deletion_kind, "project")
+            self.assertEqual(
+                project_request.expected_text, "DELETE my-project"
+            )
+            self.assertIn("DELETE and the project name 'my-project'", project_request.prompt)
+
+            self.fake.queues["deletion"].append("DELETE")
+            forged = ApprovalManager().prompt(
+                _approval_request(
+                    stage="delete_file", preview=folder_preview
+                )
+            )
+            self.assertTrue(forged.approved)
+            self.assertEqual(
+                self.fake.requests["deletion"][-1].deletion_kind, "folder"
+            )
+
+    def test_permission_policy_confirm_stage_deletion_uses_broker(self) -> None:
+        from coding_agent.permissions import PermissionPolicy
+
+        preview = {
+            "is_directory": True,
+            "file_count": 1,
+            "directory_count": 0,
+            "total_bytes": 5,
+            "entries": [],
+            "truncated": False,
+        }
+        self.fake.queues["deletion"].extend(["yes", "DELETE"])
+        policy = PermissionPolicy(mode="ask")
+        self.assertFalse(
+            policy.confirm_stage(
+                stage="delete_folder",
+                operation="DELETE_PATH",
+                path="src/old",
+                reason="remove",
+                preview=preview,
+            )
+        )
+        self.assertTrue(
+            policy.confirm_stage(
+                stage="delete_folder",
+                operation="DELETE_PATH",
+                path="src/old",
+                reason="remove",
+                preview=preview,
+            )
+        )
+        typed = self.fake.requests["deletion"][0]
+        self.assertEqual(typed.deletion_kind, "folder")
+        self.assertEqual(typed.expected_text, "DELETE")
+
+    def test_undo_confirmation_yes_and_cancel_use_typed_request(self) -> None:
+        from coding_agent.graph import nodes
+        from coding_agent.tools.change_tracker import ChangeJournal
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            app = project / "app.py"
+            app.write_bytes(b"after\n")
+            journal = ChangeJournal()
+            journal.record_modify(app, b"before\n", b"after\n")
+            state = AgentState(
+                change_journal=journal,
+                change_summary=journal.summary(),
+            )
+            self.fake.queues["undo"].append("yes")
+            with (
+                patch.object(nodes, "emit_event") as emit,
+                patch(
+                    "builtins.input",
+                    side_effect=AssertionError(
+                        "terminal input must not be used"
+                    ),
+                ),
+            ):
+                nodes._undo_session_changes(state)
+            self.assertEqual(app.read_bytes(), b"before\n")
+            self.assertEqual(journal.changes, [])
+            typed = self.fake.requests["undo"][0]
+            self.assertIsInstance(typed, UndoConfirmationRequest)
+            self.assertEqual(typed.change_count, 1)
+            self.assertEqual(typed.choices, ("yes", "no"))
+            self.assertIn("Undo 1 tracked change(s)", typed.prompt)
+            self.assertTrue(typed.request_id)
+            self.assertTrue(
+                any(call.args[0] == "rollback" for call in emit.call_args_list)
+            )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            app = project / "app.py"
+            app.write_bytes(b"after\n")
+            journal = ChangeJournal()
+            journal.record_modify(app, b"before\n", b"after\n")
+            state = AgentState(
+                change_journal=journal,
+                change_summary=journal.summary(),
+            )
+            reset_presenter()
+            fake = ScriptedBrokerPresentation()
+            set_presenter(fake)
+            fake.queues["undo"].append({"eof": True})
+            with patch.object(nodes, "emit_event") as emit:
+                nodes._undo_session_changes(state)
+            self.assertEqual(app.read_bytes(), b"after\n")
+            self.assertEqual(len(journal.changes), 1)
+            self.assertTrue(
+                any(
+                    call.args[0] == "rollback_cancelled"
+                    for call in emit.call_args_list
+                )
+            )
+
+    def test_user_input_undo_flow_uses_composer_and_undo_requests(self) -> None:
+        from coding_agent.graph import nodes
+        from coding_agent.tools.change_tracker import ChangeJournal
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            app = project / "app.py"
+            app.write_bytes(b"after\n")
+            journal = ChangeJournal()
+            journal.record_modify(app, b"before\n", b"after\n")
+            state = AgentState(
+                change_journal=journal,
+                change_summary=journal.summary(),
+            )
+            self.fake.queues["composer"].extend(["/undo", "/exit"])
+            self.fake.queues["undo"].append("no")
+            with (
+                patch.object(nodes, "reset_events"),
+                patch.object(nodes, "emit_event") as emit,
+                patch(
+                    "builtins.input",
+                    side_effect=AssertionError(
+                        "terminal input must not be used"
+                    ),
+                ),
+            ):
+                result = nodes.user_input(state)
+            self.assertEqual(result.execution_status, "exited")
+            self.assertEqual(app.read_bytes(), b"after\n")
+            self.assertEqual(len(journal.changes), 1)
+            self.assertEqual(len(self.fake.requests["composer"]), 2)
+            self.assertEqual(len(self.fake.requests["undo"]), 1)
+            self.assertTrue(
+                any(
+                    call.args[0] == "rollback_cancelled"
+                    for call in emit.call_args_list
+                )
+            )
+
+    def test_worker_thread_approval_waits_for_broker_resolution(self) -> None:
+        import threading
+
+        broker = RequestBroker()
+
+        class BrokerBlockingPresentation(FakePresentation):
+            def __init__(self) -> None:
+                super().__init__()
+                self.request: OperationApprovalRequest | None = None
+                self.seen = threading.Event()
+
+            def request_operation_approval(self, request):
+                self.request = request
+                broker.register(request.request_id)
+                self.seen.set()
+                return broker.wait(request.request_id, timeout=5)
+
+        presenter = BrokerBlockingPresentation()
+        outcomes: list[object] = []
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            set_presenter(presenter)
+            try:
+                outcomes.append(
+                    ApprovalManager().prompt(_approval_request())
+                )
+            except BaseException as exc:  # noqa: BLE001 - test thread capture
+                errors.append(exc)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        self.assertTrue(presenter.seen.wait(2))
+        assert presenter.request is not None
+        request_id = presenter.request.request_id
+        self.assertIn(request_id, broker.pending_ids())
+        broker.resolve(
+            request_id,
+            OperationApprovalResult(
+                request_id=request_id, choice="session"
+            ),
+        )
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        outcome = outcomes[0]
+        self.assertTrue(outcome.approved)
+        self.assertEqual(outcome.scope, SESSION)
+
+
+class LegacyTypedRequestTests(unittest.TestCase):
+    def test_typed_methods_delegate_to_legacy_prompt_render_and_pause(self) -> None:
+        from coding_agent.presentation.legacy import LegacyRichPresentation
+
+        presenter = LegacyRichPresentation()
+        request = _approval_request()
+        operation = OperationApprovalRequest(
+            approval=request, prompt="operation? ", kind="approval"
+        )
+        deletion = DeletionConfirmationRequest(
+            approval=request,
+            deletion_kind="folder",
+            prompt="deletion? ",
+            expected_text="DELETE",
+            kind="danger",
+        )
+        composer = ComposerInputRequest(prompt="\n", kind="input")
+        run = RunApprovalRequest(prompt="run? ", kind="approval")
+        undo = UndoConfirmationRequest(
+            prompt="undo? ", change_count=2, kind="approval"
+        )
+        with (
+            patch(
+                "coding_agent.ui.prompts.prompt_input",
+                side_effect=["hello", "yes", "always", "DELETE", "no"],
+            ) as ask,
+            patch(
+                "coding_agent.ui.activity.pause_activities",
+                return_value=nullcontext(),
+            ) as pause,
+            patch.object(presenter, "render_approval") as render,
+        ):
+            composer_result = presenter.request_composer_input(composer)
+            run_result = presenter.request_run_approval(run)
+            operation_result = presenter.request_operation_approval(operation)
+            deletion_result = presenter.request_deletion_confirmation(deletion)
+            undo_result = presenter.request_undo_confirmation(undo)
+
+        self.assertEqual(composer_result.request_id, composer.request_id)
+        self.assertEqual(composer_result.text, "hello")
+        self.assertEqual(run_result.request_id, run.request_id)
+        self.assertEqual(run_result.answer, "yes")
+        self.assertEqual(operation_result.request_id, operation.request_id)
+        self.assertEqual(operation_result.answer, "always")
+        self.assertEqual(deletion_result.request_id, deletion.request_id)
+        self.assertEqual(deletion_result.answer, "DELETE")
+        self.assertEqual(undo_result.request_id, undo.request_id)
+        self.assertEqual(undo_result.answer, "no")
+        self.assertEqual(pause.call_count, 2)
+        self.assertEqual(render.call_count, 2)
+        render.assert_any_call(request)
+        self.assertEqual(
+            [(call.args, call.kwargs) for call in ask.call_args_list],
+            [
+                (("\n",), {"kind": "input"}),
+                (("run? ",), {"kind": "approval"}),
+                (("operation? ",), {"kind": "approval"}),
+                (("deletion? ",), {"kind": "danger"}),
+                (("undo? ",), {"kind": "approval"}),
+            ],
+        )
+
+    def test_typed_methods_convert_legacy_eof_to_result_flag(self) -> None:
+        from coding_agent.presentation.legacy import LegacyRichPresentation
+
+        presenter = LegacyRichPresentation()
+        request = _approval_request()
+        operation = OperationApprovalRequest(
+            approval=request, prompt="operation? ", kind="approval"
+        )
+        deletion = DeletionConfirmationRequest(
+            approval=request,
+            deletion_kind="folder",
+            prompt="deletion? ",
+            expected_text="DELETE",
+            kind="danger",
+        )
+        composer = ComposerInputRequest(prompt="\n", kind="input")
+        run = RunApprovalRequest(prompt="run? ", kind="approval")
+        undo = UndoConfirmationRequest(
+            prompt="undo? ", change_count=1, kind="approval"
+        )
+        with (
+            patch(
+                "coding_agent.ui.prompts.prompt_input",
+                side_effect=EOFError,
+            ),
+            patch(
+                "coding_agent.ui.activity.pause_activities",
+                return_value=nullcontext(),
+            ),
+            patch.object(presenter, "render_approval"),
+        ):
+            results = [
+                presenter.request_composer_input(composer),
+                presenter.request_run_approval(run),
+                presenter.request_operation_approval(operation),
+                presenter.request_deletion_confirmation(deletion),
+                presenter.request_undo_confirmation(undo),
+            ]
+        self.assertEqual(
+            [result.request_id for result in results],
+            [
+                composer.request_id,
+                run.request_id,
+                operation.request_id,
+                deletion.request_id,
+                undo.request_id,
+            ],
+        )
+        self.assertTrue(all(result.eof for result in results))
 
 
 if __name__ == "__main__":

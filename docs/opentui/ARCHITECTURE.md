@@ -4,7 +4,7 @@ This document separates the **verified current architecture** from the
 **target architecture**. Nothing under "Target architecture" is implemented
 unless it also appears under "Current implemented state".
 
-## Current implemented state (updated through TASK-005)
+## Current implemented state (updated through TASK-006)
 
 ### Runtime and entrypoint
 
@@ -41,13 +41,15 @@ unless it also appears under "Current implemented state".
   `PermissionPolicy.confirm_approval`, which uses `ApprovalManager`.
 - `events.py` writes a redacted append-only `events.jsonl` audit log. It omits
   user/assistant bodies and is not a UI event feed.
-- Direct Rich/prompt_toolkit coupling still exists in `permissions/approval.py`
-  (approval/confirmation prompt path), `ui/*`, `presentation/legacy.py` (the
-  sole adapter), and prompt/mode helpers reached from graph request hooks.
-  Graph nodes route migrated rendering and streaming output through
+- Direct Rich/prompt_toolkit coupling remains in `ui/*` and
+  `presentation/legacy.py` (the sole adapter). Graph nodes route migrated
+  rendering, streaming, and input/approval/confirmation requests through
   `presentation.get_presenter()`; interactive CLI header/session notices use
-  the presenter too. See `AUDIT.md` for the original inventory; request hooks
-  remain pending TASK-006.
+  the presenter too. `ApprovalManager.prompt` routes through typed presenter
+  request hooks when no explicit `input_fn` is injected, retaining the injected
+  path for tests/callers. Legacy prompt_toolkit behavior, approval rendering,
+  activity pausing, and non-TTY fallback are preserved by the legacy adapter.
+  See `AUDIT.md` for the original inventory.
 
 ### Legacy terminal UI
 
@@ -63,13 +65,13 @@ unless it also appears under "Current implemented state".
   `/tools`, `/status`, `/undo`, `/clear`, `/exit`) are handled inline inside
   the graph's `user_input` node.
 
-### Presentation boundary implemented by TASK-004, used by TASK-005
+### Presentation boundary implemented by TASK-004, used by TASK-005/006
 
 - Package `src/coding_agent/presentation/` provides the neutral Python
-  presentation boundary. Since TASK-005, graph nodes (`graph/nodes.py`) and the
-  interactive CLI shell (`cli.py::_run_interactive_agent`) route migrated
-  rendering/streaming output through `get_presenter()`; prompt/approval request
-  hooks remain direct UI calls until TASK-006.
+  presentation boundary. Graph nodes (`graph/nodes.py`), `ApprovalManager`
+  (`permissions/approval.py`), and the interactive CLI shell
+  (`cli.py::_run_interactive_agent`) route migrated rendering/streaming output
+  and input/approval/confirmation requests through `get_presenter()`.
 - `presentation/base.py` — the interface module. Imports no Rich or
   prompt_toolkit (enforced by tests; `AgentState`/`ApprovalRequest`/
   `ApprovalOutcome` are `TYPE_CHECKING`-only). Defines:
@@ -80,8 +82,24 @@ unless it also appears under "Current implemented state".
     `activity`, `reset_activity`, `toggle_tool_activity`, `apply_theme`,
     `render_verification`, `render_task_summary`, `render_final_report`,
     `render_tool_activity`, `render_command_palette`, `render_approval`,
-    `command_output`, `streaming(title, visible)`, and blocking request hooks
-    `request_input` / `request_approval`.
+    `command_output`, `streaming(title, visible)`, legacy request hooks
+    `request_input` / `request_approval`, and typed blocking request hooks
+    `request_composer_input`, `request_run_approval`,
+    `request_operation_approval`, `request_deletion_confirmation`, and
+    `request_undo_confirmation`.
+  - Typed request/result models (`presentation/requests.py`, Rich-free frozen
+    dataclasses with unique stable `request_id`s): `ComposerInputRequest`/
+    `Result`, `RunApprovalRequest`/`Result`, `OperationApprovalRequest`/`Result`
+    (stage/tool/preview/diff/reason properties, choices
+    `once|session|reject`), `DeletionConfirmationRequest`/`Result` (preview-
+    authoritative `deletion_kind`, exact `prompt`/`expected_text`), and
+    `UndoConfirmationRequest`/`Result`; results carry raw `answer` plus
+    structured `choice`/`text` and `eof`/`cancelled` flags.
+  - Thread-safe `RequestBroker` (`presentation/broker.py`): register, resolve,
+    cancel, cancel_all, close, timeout-aware wait, pending IDs, resolve-before-
+    wait preservation, waiter wakeups on cancel/close, and deterministic error
+    types. Transport-neutral and usable from worker threads waiting on another
+    thread's response.
   - `StreamingDisplay` protocol (context manager with `append`/`update`)
     for one streaming LLM call; visible content only, never private model
     reasoning.
@@ -99,11 +117,24 @@ unless it also appears under "Current implemented state".
   non-visible path wraps `ui.activity` and drops appended chunks while
   updating label/detail, matching the original branches. `request_approval`
   delegates to `ApprovalManager().prompt(request, input_fn=...)`;
-  `request_input` delegates to `ui.prompts.prompt_input`. No business logic is
-  duplicated.
-- `presentation/__init__.py` re-exports the interface only; the adapter is
-  exposed lazily via module `__getattr__` so importing the package does not
-  load terminal libraries.
+  `request_input` delegates to `ui.prompts.prompt_input`. Typed request methods
+  render/prompt through the same legacy helpers, pause activities for
+  operation/deletion approvals, and convert `EOFError` to `eof=True` results;
+  no parsing or business decisions are duplicated.
+- `presentation/__init__.py` re-exports the interface, typed requests/results,
+  broker, and presenter accessors; the adapter is exposed lazily via module
+  `__getattr__` so importing the package does not load terminal libraries.
+- TASK-006 routing coverage: `ApprovalManager.prompt` uses
+  `request_operation_approval` or `request_deletion_confirmation` when
+  `input_fn` is `None`, keeping business rules in Python (once/session/reject
+  parsing, `allow_session_approval`, rejection reasons, preview-authoritative
+  `DELETE`/`DELETE <project name>`/file yes-no confirmation, EOF/cancel denial,
+  no auto-approval) and preserving the injected `input_fn` path.
+  `nodes.user_input` composer input/run approval and
+  `nodes._undo_session_changes` confirmation use the typed hooks while keeping
+  the module-level `nodes.prompt_input` patch seam and `builtins.input`
+  fallback. Request/result classes are not yet emitted as JSONL messages
+  (TASK-010+).
 - TASK-005 routing coverage: `graph/nodes.py` uses the presenter for the
   `status` wrapper (preserving `nodes.status` as a patch target), user-input
   prompt positioning/command outputs/help/theme/mode/thinking/clear/goodbye/
@@ -112,7 +143,7 @@ unless it also appears under "Current implemented state".
   lines, deletion preview failures, verification lines, undo output,
   next-task heading, and final report response/error/task summary. No Rich or
   direct `ui` rendering imports remain in `graph/nodes.py` for these paths.
-- `tests/test_presentation.py` (32 tests) enforces interface purity (AST
+- `tests/test_presentation.py` (52 tests) enforces interface purity (AST
   scan + fresh-interpreter load of `base.py`), lazy adapter export, context
   accessor isolation, delegation-equality with direct UI calls for all
   render/status/helper paths, streaming fallback/no-display behavior,
@@ -120,7 +151,11 @@ unless it also appears under "Current implemented state".
   imports, and recording-presenter coverage for graph streaming chunks,
   non-visible updates, chat fallback, conversation/project final reports,
   verification outputs, agent-loop activity/tool activity, user-input
-  commands/task path, and CLI header/session notices.
+  commands/task path, and CLI header/session notices; plus TASK-006 typed
+  request/broker tests (worker-thread wait/resolve, cancel/close/timeout,
+  composer/run/operation/deletion/undo requests with a fake broker, exact
+  `DELETE`/`DELETE <project>` rules, EOF/cancel, session allowance, and legacy
+  typed delegation).
 
 ### Existing OpenTUI frontend (`ui/`)
 

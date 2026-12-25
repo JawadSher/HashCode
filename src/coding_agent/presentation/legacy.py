@@ -27,6 +27,18 @@ from .base import (
     StreamingDisplay,
     ToolActivityEntry,
 )
+from .requests import (
+    ComposerInputRequest,
+    ComposerInputResult,
+    DeletionConfirmationRequest,
+    DeletionConfirmationResult,
+    OperationApprovalRequest,
+    OperationApprovalResult,
+    RunApprovalRequest,
+    RunApprovalResult,
+    UndoConfirmationRequest,
+    UndoConfirmationResult,
+)
 
 __all__ = ["LegacyRichPresentation"]
 
@@ -263,6 +275,71 @@ class LegacyRichPresentation:
         return _LegacyStreamingDisplay(self, title, visible=visible)
 
     # --- request hooks ---
+
+    def request_composer_input(
+        self, request: ComposerInputRequest
+    ) -> ComposerInputResult:
+        try:
+            text = self.request_input(request.prompt, kind=request.kind)
+        except EOFError:
+            return ComposerInputResult(request_id=request.request_id, eof=True)
+        return ComposerInputResult(request_id=request.request_id, text=text)
+
+    def request_run_approval(
+        self, request: RunApprovalRequest
+    ) -> RunApprovalResult:
+        try:
+            answer = self.request_input(request.prompt, kind=request.kind)
+        except EOFError:
+            return RunApprovalResult(request_id=request.request_id, eof=True)
+        return RunApprovalResult(request_id=request.request_id, answer=answer)
+
+    def request_operation_approval(
+        self, request: OperationApprovalRequest
+    ) -> OperationApprovalResult:
+        from ..ui.activity import pause_activities
+
+        with pause_activities():
+            self.render_approval(request.approval)
+            try:
+                answer = self.request_input(request.prompt, kind=request.kind)
+            except EOFError:
+                return OperationApprovalResult(
+                    request_id=request.request_id, eof=True
+                )
+        return OperationApprovalResult(
+            request_id=request.request_id, answer=answer
+        )
+
+    def request_deletion_confirmation(
+        self, request: DeletionConfirmationRequest
+    ) -> DeletionConfirmationResult:
+        from ..ui.activity import pause_activities
+
+        with pause_activities():
+            self.render_approval(request.approval)
+            try:
+                answer = self.request_input(request.prompt, kind=request.kind)
+            except EOFError:
+                return DeletionConfirmationResult(
+                    request_id=request.request_id, eof=True
+                )
+        return DeletionConfirmationResult(
+            request_id=request.request_id, answer=answer
+        )
+
+    def request_undo_confirmation(
+        self, request: UndoConfirmationRequest
+    ) -> UndoConfirmationResult:
+        try:
+            answer = self.request_input(request.prompt, kind=request.kind)
+        except EOFError:
+            return UndoConfirmationResult(
+                request_id=request.request_id, eof=True
+            )
+        return UndoConfirmationResult(
+            request_id=request.request_id, answer=answer
+        )
 
     def request_input(self, prompt: str, *, kind: str = "input") -> str:
         from ..ui.prompts import prompt_input

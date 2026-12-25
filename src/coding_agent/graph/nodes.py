@@ -58,6 +58,11 @@ from ..tools.path_utils import resolve_project_path
 from ..tools.registry import REGISTRY, validate_tool_arguments
 from ..tools.text_io import normalize_newlines, read_text_file
 from ..presentation import get_presenter
+from ..presentation.requests import (
+    ComposerInputRequest,
+    RunApprovalRequest,
+    UndoConfirmationRequest,
+)
 from ..ui.prompts import (
     command_help,
     get_mode as get_prompt_mode,
@@ -71,11 +76,71 @@ from ..ui.theme_manager import theme_manager
 
 
 _INITIAL_CONTEXT_TOKEN_BUDGET = CONTEXT_TOKEN_BUDGET
+# Preserve the module-level ``nodes.prompt_input`` patch seam used by existing
+# tests: when it is replaced, migrated request paths call the injected function
+# directly; otherwise they route through the presenter request contract.
+_UI_PROMPT_INPUT = prompt_input
 
 
 def status(message: str, kind: str = "info") -> None:
     """Route a terse progress line through the active presenter."""
     get_presenter().status(message, kind=kind)
+
+
+def _composer_input_text(presenter) -> tuple[str, bool]:
+    """Return ``(text, input_closed)`` for the main composer request."""
+    if prompt_input is not _UI_PROMPT_INPUT:
+        try:
+            return prompt_input("\n"), False
+        except EOFError:
+            return "", True
+    result = presenter.request_composer_input(
+        ComposerInputRequest(prompt="\n", kind="input", purpose="composer")
+    )
+    if result.eof:
+        return "", True
+    if result.cancelled:
+        return "", False
+    return result.text or "", False
+
+
+def _run_approval_answer(presenter) -> str:
+    """Return the raw run-approval answer through the presenter contract."""
+    prompt = "\nAllow targeted code modifications for this run?  yes / no: "
+    if prompt_input is not _UI_PROMPT_INPUT:
+        try:
+            return prompt_input(prompt, kind="approval")
+        except EOFError:
+            return "no"
+    result = presenter.request_run_approval(
+        RunApprovalRequest(prompt=prompt, kind="approval", choices=("yes", "no"))
+    )
+    if result.eof or result.cancelled:
+        return "no"
+    return result.answer or ""
+
+
+def _undo_confirmation_answer(presenter, change_count: int) -> str:
+    """Return the raw undo-confirmation answer through the presenter contract."""
+    prompt = (
+        f"\nUndo {change_count} tracked change(s) from this session?  yes / no: "
+    )
+    if prompt_input is not _UI_PROMPT_INPUT:
+        try:
+            return prompt_input(prompt, kind="approval")
+        except EOFError:
+            return ""
+    result = presenter.request_undo_confirmation(
+        UndoConfirmationRequest(
+            prompt=prompt,
+            change_count=change_count,
+            kind="approval",
+            choices=("yes", "no"),
+        )
+    )
+    if result.eof or result.cancelled:
+        return ""
+    return result.answer or ""
 
 
 def _context_budget() -> int:
@@ -309,14 +374,14 @@ def user_input(state: AgentState) -> AgentState:
     """
     presenter = get_presenter()
     while True:
-        try:
-            presenter.position_composer()
-            request = prompt_input("\n").strip()
-        except EOFError:
+        presenter.position_composer()
+        text, input_closed = _composer_input_text(presenter)
+        if input_closed:
             presenter.command_output("\nInput closed. Exiting.", style="muted")
             state.user_request = ""
             state.execution_status = "exited"
             return state
+        request = text.strip()
 
         if not request:
             continue
@@ -448,17 +513,7 @@ def user_input(state: AgentState) -> AgentState:
                 agent_mode=mode.name,
             )
         else:
-            try:
-                answer = (
-                    prompt_input(
-                        "\nAllow targeted code modifications for this run?  yes / no: ",
-                        kind="approval",
-                    )
-                    .strip()
-                    .lower()
-                )
-            except EOFError:
-                answer = "no"
+            answer = _run_approval_answer(presenter).strip().lower()
             state.approval_status = "approved" if answer in {"y", "yes"} else "rejected"
             emit_event(
                 "approval_result",
@@ -2712,18 +2767,7 @@ def _undo_session_changes(state: AgentState) -> None:
     if len(changes) > 10:
         presenter.command_output(f"  ... and {len(changes) - 10} more", style="muted")
 
-    try:
-        answer = (
-            prompt_input(
-                f"\nUndo {len(changes)} tracked change(s) from this session?  "
-                "yes / no: ",
-                kind="approval",
-            )
-            .strip()
-            .lower()
-        )
-    except EOFError:
-        answer = ""
+    answer = _undo_confirmation_answer(presenter, len(changes)).strip().lower()
     if answer not in {"y", "yes"}:
         presenter.command_output(
             "Undo cancelled; no files were changed.", style="muted"

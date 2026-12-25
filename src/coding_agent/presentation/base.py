@@ -53,6 +53,18 @@ from typing import TYPE_CHECKING, Protocol, TypedDict, runtime_checkable
 if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
     from ..permissions.approval import ApprovalOutcome, ApprovalRequest
     from ..state import AgentState
+    from .requests import (
+        ComposerInputRequest,
+        ComposerInputResult,
+        DeletionConfirmationRequest,
+        DeletionConfirmationResult,
+        OperationApprovalRequest,
+        OperationApprovalResult,
+        RunApprovalRequest,
+        RunApprovalResult,
+        UndoConfirmationRequest,
+        UndoConfirmationResult,
+    )
 
 __all__ = [
     "CommandPaletteEntry",
@@ -216,7 +228,43 @@ class Presentation(Protocol):
         degrades to an activity spinner and ``append`` is a no-op.
         """
 
-    # --- request hooks (blocking until answered; refined by TASK-006) ---
+    # --- request hooks (blocking until answered) ---
+    #
+    # Typed request/response methods are the primary contract used by the
+    # runtime (composer input, run approval, per-operation approval, typed
+    # deletion confirmation, and undo confirmation). Every request carries a
+    # stable ``request_id`` and every result echoes it so a future JSONL
+    # adapter can correlate responses across threads. Business parsing and
+    # approval rules stay in the graph nodes and ``ApprovalManager``; adapters
+    # only render, collect raw answers/structured choices, and report EOF or
+    # cancellation.
+
+    def request_composer_input(
+        self, request: "ComposerInputRequest"
+    ) -> "ComposerInputResult":
+        """Collect one composer input line for ``request``."""
+
+    def request_run_approval(
+        self, request: "RunApprovalRequest"
+    ) -> "RunApprovalResult":
+        """Collect a raw yes/no answer to the run-level approval request."""
+
+    def request_operation_approval(
+        self, request: "OperationApprovalRequest"
+    ) -> "OperationApprovalResult":
+        """Render one operation approval panel and collect its raw decision."""
+
+    def request_deletion_confirmation(
+        self, request: "DeletionConfirmationRequest"
+    ) -> "DeletionConfirmationResult":
+        """Render deletion details and collect the typed confirmation text."""
+
+    def request_undo_confirmation(
+        self, request: "UndoConfirmationRequest"
+    ) -> "UndoConfirmationResult":
+        """Ask for confirmation before rolling back tracked changes."""
+
+    # Legacy convenience hooks retained for existing callers/tests.
 
     def request_input(self, prompt: str, *, kind: str = "input") -> str:
         """Collect one line of user input (kind: ``input``, ``approval``

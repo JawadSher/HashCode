@@ -6,6 +6,12 @@ imports Rich or prompt_toolkit. The legacy Rich adapter lives in
 the default presenter is requested) so that importing this package stays
 free of terminal-library side effects.
 
+Typed request/result contracts live in
+:mod:`coding_agent.presentation.requests`, and
+:class:`coding_agent.presentation.broker.RequestBroker` is the
+thread-safe correlation primitive future transports can use to match
+blocking requests with responses from another thread.
+
 Typical usage::
 
     from coding_agent.presentation import get_presenter
@@ -23,15 +29,51 @@ from .base import (
     reset_presenter,
     set_presenter,
 )
+from .broker import (
+    RequestBroker,
+    RequestBrokerClosedError,
+    RequestBrokerError,
+    RequestCancelledError,
+    RequestTimeoutError,
+)
+from .requests import (
+    ComposerInputRequest,
+    ComposerInputResult,
+    DeletionConfirmationRequest,
+    DeletionConfirmationResult,
+    OperationApprovalRequest,
+    OperationApprovalResult,
+    RunApprovalRequest,
+    RunApprovalResult,
+    UndoConfirmationRequest,
+    UndoConfirmationResult,
+    new_request_id,
+)
 
 __all__ = [
     "CommandPaletteEntry",
+    "ComposerInputRequest",
+    "ComposerInputResult",
+    "DeletionConfirmationRequest",
+    "DeletionConfirmationResult",
     "LegacyRichPresentation",
+    "OperationApprovalRequest",
+    "OperationApprovalResult",
     "Presentation",
+    "RequestBroker",
+    "RequestBrokerClosedError",
+    "RequestBrokerError",
+    "RequestCancelledError",
+    "RequestTimeoutError",
+    "RunApprovalRequest",
+    "RunApprovalResult",
     "StreamingDisplay",
     "ToolActivityEntry",
+    "UndoConfirmationRequest",
+    "UndoConfirmationResult",
     "default_presenter_factory",
     "get_presenter",
+    "new_request_id",
     "reset_presenter",
     "set_presenter",
 ]
