@@ -4,7 +4,7 @@ This document separates the **verified current architecture** from the
 **target architecture**. Nothing under "Target architecture" is implemented
 unless it also appears under "Current implemented state".
 
-## Current implemented state (updated through TASK-008)
+## Current implemented state (updated through TASK-009)
 
 ### Runtime and entrypoint
 
@@ -21,6 +21,23 @@ unless it also appears under "Current implemented state".
 - Persistent sessions use SQLite checkpoints via
   `build_checkpoint_saver`/`SQLiteCheckpointSaver`; interactive sessions
   default to an in-memory checkpointer unless persistence is configured.
+- `src/coding_agent/session_service.py` (TASK-009) owns the shared persistent
+  session operations used by the CLI and available to the backend bridge:
+  `normalize_session_id` (same regex/message), `new_session_id`,
+  `list_sessions`/`has_session`/`delete_session` (absent store returns
+  empty/False; storage failures wrap as user-facing `SessionStoreError`),
+  `prepare_session` (resolves persistence from `persist_sessions`/explicit
+  `session_id`/`new_session`, assigns the thread ID, opens the saver, rebuilds
+  the graph via `graph_factory`, and reports `existing_session`), and
+  `session_snapshot`/`task_state_with_session_fields` for resume info and
+  session-scoped state carry (excluding `pending_tasks`). All storage/graph
+  factories are injectable for tests; non-persistent preparation never
+  resolves or touches the store path. `cli.py` delegates list/delete and
+  interactive session preparation to this service while keeping identical
+  messages, exit codes, parser flags, and existing test seams
+  (`cli.session_checkpoint_path`, `cli.build_checkpoint_saver`,
+  `cli.build_graph`, `cli.PERSIST_SESSIONS`, `cli.emit_event`, `cli.uuid`,
+  and the `_normalize_session_id`/`_task_state_with_session_fields` imports).
 
 ### Python agent runtime (owns business logic)
 
@@ -225,7 +242,12 @@ unless it also appears under "Current implemented state".
   typed delegation). `tests/test_commands.py` (15 tests) covers every slash
   command, invalid theme/mode input, aliases, structured continue/exit
   outcomes, presenter-routed `user_input` integration, and broker-backed
-  `/undo` confirmation from a worker thread. `tests/test_lifecycle.py`
+  `/undo` confirmation from a worker thread. `tests/test_session_service.py`
+  (17 tests, TASK-009) covers session ID normalization, missing-store
+  behavior, list/has/delete against temporary SQLite storage, storage-error
+  wrapping, persistence resolution and lazy store-path resolution, real
+  checkpoint resume snapshot/state carry, and snapshot/task-state edge cases.
+  `tests/test_lifecycle.py`
   (16 tests, TASK-008) covers tool start/end ordering and content for
   success, failure, permission/mode denial, unknown tool, invalid arguments,
   and approval rejection (with the approval update/status preceding the end

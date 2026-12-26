@@ -487,3 +487,59 @@ actually created and verified.
   tracked by TASK-031 and no ARM64 support is claimed.
 - **Next available task:** None until explicit user authorization; TASK-009,
   TASK-010, and TASK-011 are dependency-eligible after TASK-008.
+
+## TASK-009 — Extract session operations service shared by CLI and backend bridge
+
+- **Status:** DONE
+- **Completion date:** 2026-12-26
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:**
+  - `src/coding_agent/session_service.py` (new) now owns persistent-session
+    operations: `normalize_session_id` (unchanged regex/message),
+    `new_session_id`, `list_sessions`/`has_session`/`delete_session`
+    (`SessionSummary` results, absent store -> empty/False, storage errors
+    wrapped as user-facing `SessionStoreError`), `prepare_session` (resolves
+    persistence from `persist_sessions`/explicit `session_id`/`new_session`,
+    assigns the thread ID, opens the saver and rebuilds the graph through
+    `graph_factory`, reports `existing_session`; store path may be a path or a
+    zero-arg callable resolved lazily only for persistent runs),
+    `session_snapshot` (next nodes + checkpoint values for resume), and
+    `task_state_with_session_fields` (carries session-scoped checkpoint
+    fields, excluding `pending_tasks`, copying list values).
+  - `cli.py` delegates `_list_sessions`, `_delete_session`, and
+    `_run_interactive_agent` session setup/snapshot/carry to the service while
+    preserving identical messages, return codes, parser flags, and test seams
+    (`cli.session_checkpoint_path`, `cli.build_checkpoint_saver`,
+    `cli.build_graph`, `cli.PERSIST_SESSIONS`, `cli.emit_event`, `cli.uuid`
+    patching, and the `_normalize_session_id`/`_task_state_with_session_fields`
+    import wrappers). Checkpoint schema, SQLite saver, and persistence defaults
+    are unchanged.
+- **Files changed/created:**
+  - `src/coding_agent/session_service.py` (new)
+  - `src/coding_agent/cli.py`
+  - `tests/test_session_service.py` (new, 17 tests)
+  - `docs/opentui/tasks/TASK-009.md`, `docs/opentui/TASK_BOARD.md`,
+    `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+    `docs/opentui/ARCHITECTURE.md`
+- **Tests executed:**
+  - `uv run python -m unittest tests.test_session_service` -> 17 tests, OK.
+  - `uv run python -m unittest tests.test_persistent_sessions
+    tests.test_presentation tests.test_cli_loop tests.test_architecture` -> 76
+    tests, OK.
+  - Full suite: PENDING_FULL_SUITE_RESULT
+- **Architecture decisions:** Session storage/validation/persistence resolution
+  belongs to Python in one service shared by the CLI and the future backend
+  bridge; presentation (printing, exit codes, presenter notices) stays in the
+  CLI. Storage/graph/saver factories and store-path resolution are injectable
+  so the service is testable without starting the interactive CLI and
+  non-persistent runs never touch the store location. Existing SQLite
+  checkpointing, audit events, and CLI behavior are unchanged.
+- **Known limitations / follow-ups:** Protocol events/commands for sessions
+  remain TASK-014; frontend session UI remains TASK-024. `SessionSummary` is
+  intentionally minimal (session ID only) until protocol integration needs
+  richer metadata. TASK-028/029/030 remain TODO with unmet dependencies;
+  genuine Windows ARM64 verification is tracked by TASK-031 and no ARM64
+  support is claimed.
+- **Next available task:** None until explicit user authorization; TASK-010
+  is dependency-eligible after TASK-009 (TASK-011 additionally depends on
+  TASK-010).

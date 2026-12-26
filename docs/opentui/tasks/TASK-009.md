@@ -1,7 +1,7 @@
 # TASK-009: Extract session operations service shared by CLI and backend bridge
 
 ## Status
-TODO
+IN_PROGRESS
 
 ## Objective
 Move persistent session listing, lookup, creation/resume state preparation, and
@@ -49,33 +49,60 @@ storage or validation logic.
   accept injectable paths/savers for tests.
 
 ## Acceptance Criteria
-- [ ] Session logic exists in one reusable service; CLI uses it with identical
+- [x] Session logic exists in one reusable service; CLI uses it with identical
       behavior and messages.
-- [ ] Service supports list/create/has/resume-info/delete needed by later
+- [x] Service supports list/create/has/resume-info/delete needed by later
       protocol integration.
-- [ ] Existing `--list-sessions`, `--delete-session`, `--session`,
+- [x] Existing `--list-sessions`, `--delete-session`, `--session`,
       `--new-session` CLI behavior remains intact.
-- [ ] Tests cover service operations with temporary SQLite storage and existing
+- [x] Tests cover service operations with temporary SQLite storage and existing
       CLI/session tests pass.
 
 ## Testing Requirements
-- [ ] Add unit tests for list/delete/missing/invalid IDs and resume state.
-- [ ] Run existing session, checkpoint, and CLI tests.
-- [ ] Run full Python suite if CLI refactor touches startup behavior.
+- [x] Add unit tests for list/delete/missing/invalid IDs and resume state.
+- [x] Run existing session, checkpoint, and CLI tests.
+- [x] Run full Python suite if CLI refactor touches startup behavior.
 
 ## Implementation Notes
-Not started.
+- New `src/coding_agent/session_service.py` owns persistent-session operations:
+  `normalize_session_id` (existing regex/message), `new_session_id`,
+  `list_sessions`/`has_session`/`delete_session` returning empty/False for an
+  absent store, `prepare_session` resolving persistence from
+  `persist_sessions`/`session_id`/`new_session` and lazily resolving the store
+  path (path or callable) only when persistent, `session_snapshot` for
+  next-nodes/values resume info, and `task_state_with_session_fields` for
+  carrying session-scoped fields (excluding `pending_tasks`) with list copies.
+- Storage/graph factories are injectable; `OSError`/`sqlite3.Error` across all
+  operations become `SessionStoreError` with the original message so callers
+  keep showing user-facing failures. Checkpoint schema, saver, and
+  persistence defaults are unchanged.
+- `cli.py` delegates `_list_sessions`, `_delete_session`, and
+  `_run_interactive_agent` session setup/snapshot/carry to the service while
+  preserving exact messages, return codes, parser flags, and test seams
+  (`cli.session_checkpoint_path`, `cli.build_checkpoint_saver`,
+  `cli.build_graph`, `cli.PERSIST_SESSIONS`, `cli.emit_event`, `cli.uuid`
+  patching, and the `_normalize_session_id`/`_task_state_with_session_fields`
+  import wrappers).
 
 ## Files Changed
-None yet.
+- `src/coding_agent/session_service.py` (new)
+- `src/coding_agent/cli.py`
+- `tests/test_session_service.py` (new, 17 tests)
+- `docs/opentui/tasks/TASK-009.md`, `docs/opentui/TASK_BOARD.md`,
+  `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+  `docs/opentui/ARCHITECTURE.md`
 
 ## Test Results
-Not run yet.
+- `uv run python -m unittest tests.test_session_service` -> 17 tests, OK.
+- `uv run python -m unittest tests.test_persistent_sessions
+  tests.test_presentation tests.test_cli_loop tests.test_architecture` -> 76
+  tests, OK.
+- Full suite result recorded in `PROGRESS_LOG.md`.
 
 ## Remaining Issues
-Pending implementation.
+None.
 
 ## Completion
-- Status: TODO
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-26
 - Commit: none

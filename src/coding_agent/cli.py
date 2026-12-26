@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import re
-import sqlite3
 import sys
 import uuid
 from pathlib import Path
@@ -21,24 +19,22 @@ from .events import emit_event, set_session_id
 from .graph.builder import build_checkpoint_saver, build_graph, graph
 from .modes import normalize_mode
 from .paths import session_checkpoint_path
-from .setup_config import run_setup
-from .state import SESSION_SCOPED_FIELDS, initial_task_state
-
-_SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
-_SESSION_CARRY_FIELDS = tuple(
-    name for name in SESSION_SCOPED_FIELDS if name != "pending_tasks"
+from .session_service import (
+    SessionStoreError,
+    delete_session,
+    list_sessions,
+    normalize_session_id,
+    prepare_session,
+    session_snapshot,
+    task_state_with_session_fields,
 )
+from .setup_config import run_setup
+from .state import initial_task_state
 
 
 def _normalize_session_id(value: str) -> str:
-    """Validate an explicit session ID before using it as a thread ID."""
-    text = str(value).strip()
-    if not _SESSION_ID_PATTERN.fullmatch(text):
-        raise ValueError(
-            "Invalid session id. Use 1-128 letters, digits, '.', '_', ':', "
-            "or '-', starting with a letter or digit."
-        )
-    return text
+    """Validate an explicit session ID (thin seam over the session service)."""
+    return normalize_session_id(value)
 
 
 def create_initial_state() -> dict[str, object]:
@@ -59,23 +55,10 @@ def _task_state_with_session_fields(
     active_graph: object,
     config: dict[str, dict[str, str]],
 ) -> dict[str, object]:
-    """Build fresh per-task state while carrying session-scoped checkpoint data."""
-    state = create_initial_state()
-    get_state = getattr(active_graph, "get_state", None)
-    if not callable(get_state):
-        return state
-    snapshot = get_state(config)
-    values = getattr(snapshot, "values", None)
-    if not isinstance(values, dict):
-        return state
-    for name in _SESSION_CARRY_FIELDS:
-        if name not in values:
-            continue
-        value = values[name]
-        if isinstance(value, list):
-            value = list(value)
-        state[name] = value
-    return state
+    """Build fresh per-task state carrying session-scoped checkpoint data."""
+    return task_state_with_session_fields(
+        active_graph, config, base_state=create_initial_state()
+    )
 
 
 def _result_value(result: object, key: str, default: object = None) -> object:
@@ -238,38 +221,34 @@ def _report_cli_task_result(result: object) -> bool:
 
 def _list_sessions() -> int:
     """Print persisted session IDs, if the optional store exists."""
-    path = session_checkpoint_path()
-    if not path.exists():
-        print("No persisted sessions.")
-        return 0
     try:
-        saver = build_checkpoint_saver(path)
-        session_ids = saver.list_thread_ids()
-    except (OSError, sqlite3.Error) as exc:
+        summaries = list_sessions(
+            session_checkpoint_path(), saver_factory=build_checkpoint_saver
+        )
+    except SessionStoreError as exc:
         print(f"Could not read persistent sessions: {exc}")
         return 1
-    if not session_ids:
+    if not summaries:
         print("No persisted sessions.")
         return 0
-    for session_id in session_ids:
-        print(session_id)
+    for summary in summaries:
+        print(summary.session_id)
     return 0
 
 
 def _delete_session(session_id: str) -> int:
     """Delete one persisted session from the optional checkpoint store."""
-    path = session_checkpoint_path()
-    if not path.exists():
-        print(f"Session not found: {session_id}")
-        return 1
     try:
-        saver = build_checkpoint_saver(path)
-        if not saver.has_thread(session_id):
-            print(f"Session not found: {session_id}")
-            return 1
-        saver.delete_thread(session_id)
-    except (OSError, sqlite3.Error) as exc:
+        deleted = delete_session(
+            session_checkpoint_path(),
+            session_id,
+            saver_factory=build_checkpoint_saver,
+        )
+    except SessionStoreError as exc:
         print(f"Could not delete persistent session: {exc}")
+        return 1
+    if not deleted:
+        print(f"Session not found: {session_id}")
         return 1
     print(f"Deleted session {session_id}.")
     return 0
@@ -288,20 +267,27 @@ def _run_interactive_agent(
     set_mode(normalize_mode(AGENT_MODE), override=False)
     presenter.render_header(str(Path.cwd()), get_mode(), centered=True)
 
-    persist = bool(PERSIST_SESSIONS or session_id is not None or new_session)
-    active_graph = graph
-    thread_id = session_id or str(uuid.uuid4())
-    if persist:
-        try:
-            saver = build_checkpoint_saver(session_checkpoint_path())
-            existing_session = saver.has_thread(thread_id)
-            active_graph = build_graph(checkpointer=saver)
-        except (OSError, sqlite3.Error) as exc:
-            presenter.command_output(
-                f"Persistent sessions unavailable: {exc}", style="error"
-            )
-            return 1
-        if existing_session:
+    try:
+        session = prepare_session(
+            session_id=session_id,
+            new_session=new_session,
+            persist_sessions=PERSIST_SESSIONS,
+            store_path=session_checkpoint_path,
+            graph=graph,
+            saver_factory=build_checkpoint_saver,
+            graph_factory=build_graph,
+            new_id_factory=lambda: str(uuid.uuid4()),
+        )
+    except SessionStoreError as exc:
+        presenter.command_output(
+            f"Persistent sessions unavailable: {exc}", style="error"
+        )
+        return 1
+    thread_id = session.thread_id
+    active_graph = session.active_graph
+    config = session.config
+    if session.persist:
+        if session.existing_session:
             presenter.command_output(
                 f"Resuming session {thread_id}.", style="muted"
             )
@@ -312,24 +298,22 @@ def _run_interactive_agent(
             )
 
     set_session_id(thread_id)
-    config = {"configurable": {"thread_id": thread_id}}
-    if persist:
+    if session.persist:
         try:
-            snapshot = active_graph.get_state(config)
-        except (OSError, sqlite3.Error) as exc:
+            snapshot = session_snapshot(active_graph, config)
+        except SessionStoreError as exc:
             presenter.command_output(
                 f"Could not inspect session state: {exc}", style="error"
             )
             return 1
-        next_nodes = tuple(getattr(snapshot, "next", ()) or ())
-        if next_nodes:
+        if snapshot.next_nodes:
             emit_event(
                 "session_resume",
                 session_id=thread_id,
-                next_nodes=list(next_nodes),
+                next_nodes=list(snapshot.next_nodes),
             )
             presenter.command_output(
-                f"Resuming interrupted task ({', '.join(next_nodes)}).",
+                f"Resuming interrupted task ({', '.join(snapshot.next_nodes)}).",
                 style="muted",
             )
             set_session_id(thread_id)
@@ -344,7 +328,7 @@ def _run_interactive_agent(
         set_session_id(thread_id)
         try:
             task_state = _task_state_with_session_fields(active_graph, config)
-        except (OSError, sqlite3.Error) as exc:
+        except SessionStoreError as exc:
             presenter.command_output(
                 f"Could not read session state: {exc}", style="error"
             )

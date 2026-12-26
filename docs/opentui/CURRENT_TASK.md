@@ -2,18 +2,29 @@
 
 ## Active task
 
-None. TASK-008 is DONE. No task is IN_PROGRESS; wait for explicit user
-authorization before starting the next task (TASK-009/010/011 are
-dependency-eligible).
+None. TASK-009 is DONE. No task is IN_PROGRESS; wait for explicit user
+authorization before starting the next task (TASK-010 is dependency-eligible).
 
 ## Next available task
 
-TASK-009 (session service extraction), TASK-010 (JSONL bridge transport), and
-TASK-011 (backend presentation adapter emitting protocol events, now enabled by
-TASK-008's lifecycle hooks) are dependency-eligible TODO tasks. Do not start
-any of them without explicit user authorization.
+TASK-010 (Python JSONL bridge transport and request correlation) is
+dependency-eligible. TASK-011 depends on TASK-010, so it becomes eligible only
+after TASK-010 is DONE. Do not start any task without explicit user
+authorization.
 
 ## Completed recently
+
+- TASK-009: extracted persistent-session operations into reusable
+  `src/coding_agent/session_service.py` (session ID validation/generation,
+  list/has/delete against the existing SQLite checkpointer, persistence
+  resolution and lazy store-path resolution in `prepare_session`, resume
+  snapshot, and session-scoped task-state carry excluding `pending_tasks`),
+  with storage failures wrapped as user-facing `SessionStoreError`.
+  `cli.py` now delegates list/delete and interactive session setup/resume
+  carry to the service with identical messages, return codes, parser flags,
+  and patch seams. Added 17 tests in `tests/test_session_service.py`; existing
+  session/CLI/presentation tests pass (76); full suite result in
+  `PROGRESS_LOG.md`.
 
 - TASK-008: added live tool lifecycle and agent status events at runtime
   boundaries. New `runtime/lifecycle.py` (status/outcome constants mirroring
