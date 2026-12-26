@@ -79,14 +79,22 @@ class BackendRuntime:
         self._input_stream = input_stream if input_stream is not None else sys.stdin
         self._diagnostics = diagnostics
         self._stop = threading.Event()
+        self._stopped = threading.Event()
         self._worker: threading.Thread | None = None
 
     @property
     def stopped(self) -> bool:
         return self._stop.is_set()
 
+    @property
+    def stopped_clean(self) -> bool:
+        return self._stopped.is_set()
+
     def request_stop(self) -> None:
         self._stop.set()
+
+    def mark_stopped(self) -> None:
+        self._stopped.set()
 
     def _diagnose(self, message: str) -> None:
         if self._diagnostics is None:
@@ -114,6 +122,7 @@ class BackendRuntime:
                     pass
             finally:
                 self.request_stop()
+                self.mark_stopped()
 
         worker = threading.Thread(
             target=_wrapped, name="hashcode-backend-worker", daemon=False
@@ -148,6 +157,12 @@ class BackendRuntime:
                     self._adapter.handle_eof("Backend input closed.")
                 except Exception as exc:  # noqa: BLE001
                     self._diagnose(f"EOF handling failed: {exc}")
+            else:
+                # Worker was asked to stop; still clean up the adapter.
+                try:
+                    self._adapter.close("Backend shutting down.")
+                except Exception as exc:  # noqa: BLE001
+                    self._diagnose(f"shutdown close failed: {exc}")
 
     def _dispatch(self, envelope: dict[str, Any]) -> None:
         payload = envelope.get("payload")
@@ -175,6 +190,7 @@ class BackendRuntime:
                 self._diagnose(f"failed to emit shutdown_ack: {exc}")
             self._adapter.close(reason_text)
             self.request_stop()
+            self.mark_stopped()
             return
         try:
             self._adapter.handle_frontend_envelope(envelope)
@@ -369,11 +385,12 @@ def _graph_loop(
     Mirrors the CLI loop: fresh per-task state carrying session-scoped
     checkpoint fields, session ID restored for every task, exit when the
     graph reports ``exited`` (without a final-completion audit event).
+    The loop also respects ``runtime.stopped`` for clean cancellation.
     """
     from ..events import emit_event, set_session_id
     from ..session_service import SessionStoreError, task_state_with_session_fields
 
-    while not runtime.stopped:
+    while not runtime.stopped and not runtime.stopped_clean:
         set_session_id(thread_id)
         try:
             task_state = task_state_with_session_fields(
