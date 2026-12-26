@@ -21,8 +21,8 @@ instruction.
 | TASK-011 | Integrate backend bridge with LangGraph runtime and slash commands | C | TASK-005, TASK-007, TASK-008, TASK-009, TASK-010 | DONE |
 | TASK-012 | Add visible assistant streaming through LLM client, presentation, and bridge | C | TASK-005, TASK-011 | DONE |
 | TASK-013 | Add cancellation and clean shutdown to backend bridge | C | TASK-011 | DONE |
-| TASK-014 | Expose session operations through backend bridge | C | TASK-009, TASK-011 | TODO |
-| TASK-015 | Add deterministic fake-LLM backend bridge integration tests | C | TASK-011, TASK-012, TASK-013, TASK-014 | TODO |
+| TASK-014 | Expose session operations through backend bridge | C | TASK-009, TASK-011 | DONE |
+| TASK-015 | Add deterministic fake-LLM backend bridge integration tests | C | TASK-011, TASK-012, TASK-013, TASK-014 | DONE |
 | TASK-016 | Implement frontend transport client with JSONL framing and process lifecycle | D | TASK-003 | TODO |
 | TASK-017 | Expand frontend state and reducer for full agent lifecycle | D | TASK-003 | TODO |
 | TASK-018 | Implement frontend theme system and remove hardcoded colors | D | TASK-017 | TODO |

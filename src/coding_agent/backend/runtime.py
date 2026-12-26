@@ -192,6 +192,12 @@ class BackendRuntime:
             self.request_stop()
             self.mark_stopped()
             return
+        if payload_type in {"list_sessions", "new_session", "resume_session", "delete_session"}:
+            try:
+                self._adapter.handle_frontend_envelope(envelope)
+            except Exception as exc:  # noqa: BLE001
+                self._diagnose(f"session dispatch error: {exc}")
+            return
         try:
             self._adapter.handle_frontend_envelope(envelope)
         except Exception as exc:  # noqa: BLE001
