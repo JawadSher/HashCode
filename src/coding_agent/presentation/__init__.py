@@ -26,6 +26,7 @@ from .base import (
     ToolActivityEntry,
     default_presenter_factory,
     get_presenter,
+    presenter_scope,
     reset_presenter,
     set_presenter,
 )
@@ -74,6 +75,7 @@ __all__ = [
     "default_presenter_factory",
     "get_presenter",
     "new_request_id",
+    "presenter_scope",
     "reset_presenter",
     "set_presenter",
 ]

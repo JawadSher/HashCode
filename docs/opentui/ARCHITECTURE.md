@@ -4,7 +4,7 @@ This document separates the **verified current architecture** from the
 **target architecture**. Nothing under "Target architecture" is implemented
 unless it also appears under "Current implemented state".
 
-## Current implemented state (updated through TASK-009)
+## Current implemented state (updated through TASK-010)
 
 ### Runtime and entrypoint
 
@@ -183,8 +183,9 @@ unless it also appears under "Current implemented state".
   `nodes.user_input` composer input/run approval and
   `nodes._undo_session_changes` confirmation use the typed hooks while keeping
   the module-level `nodes.prompt_input` patch seam and `builtins.input`
-  fallback. Request/result classes are not yet emitted as JSONL messages
-  (TASK-010+).
+  fallback. The backend JSONL presentation adapter skeleton (TASK-010) maps
+  these typed hooks to protocol frames, but the graph/runtime is not wired to
+  it yet (TASK-011).
 - TASK-007 command service coverage: `runtime/commands.py::CommandService`
   handles every existing slash command, aliases, invalid-input messages,
   state updates, and structured `CommandResult` outcomes while sending all
@@ -198,8 +199,9 @@ unless it also appears under "Current implemented state".
   calls `presenter.clear()`. `nodes.user_input` delegates command lines to the
   service and preserves blank/EOF handling, normal-request fallthrough, and
   the `theme_manager`/`THEMES`/`set_mode`/`emit_event`/`_undo_confirmation_answer`
-  compatibility seams. Structured outputs/events let a future backend adapter
-  observe outcomes without terminal access; no JSONL emitted yet (TASK-010+).
+  compatibility seams. Structured outputs/events let the backend JSONL
+  adapter observe outcomes without terminal access; normal CLI/graph runs do
+  not yet emit JSONL (backend wiring is TASK-011).
 - TASK-008 live lifecycle coverage: `runtime/lifecycle.py` provides the
   emission helpers and canonical status/outcome values (mirroring
   `protocol.ts`); `runtime/tool_executor.py::execute_tool_call` wraps the
@@ -217,8 +219,9 @@ unless it also appears under "Current implemented state".
   the ContextVar presenter), keeping per-call start->end ordering consistent.
   Lifecycle emission never writes to `events.jsonl` (audit log unchanged and
   never read for UI events) and never alters tool, permission, approval, or
-  validation behavior. No JSONL frames are emitted yet (TASK-010/011); the
-  frontend consumes these via future backend adapters.
+  validation behavior. The backend JSONL presentation adapter (TASK-010) can
+  forward these lifecycle calls as protocol events; the graph/runtime is not
+  wired to the backend adapter yet (TASK-011).
 - TASK-005 routing coverage: `graph/nodes.py` uses the presenter for the
   `status` wrapper (preserving `nodes.status` as a patch target), user-input
   prompt positioning/command outputs/help/theme/mode/thinking/clear/goodbye/
@@ -255,6 +258,70 @@ unless it also appears under "Current implemented state".
   start/end ordering with a shared presenter, presenter-less silence,
   legacy spinner in-place updates, and loop status sequences
   (thinking/tool/responding/idle, error, cancelled).
+
+### Backend JSONL bridge skeleton implemented by TASK-010
+
+- Package `src/coding_agent/backend/` provides the Rich-free, import-side-effect
+  free Python side of the private JSONL child-process transport:
+  - `protocol.py` mirrors the authoritative `ui/src/protocol.ts` version 1
+    schema and runtime validation in stdlib Python: constants/enums, strict
+    envelope/event/command/payload/sequence validation, direction inference,
+    required correlation ids, `ValidationResult(ok, value, error, issues)`,
+    `ProtocolValidationError`, and one-line compact JSON encoding (CR/LF
+    escaped, NaN/Infinity and non-JSON values rejected, serialization errors
+    wrapped). `parse_protocol_line`/`decode_*` never raise on malformed JSON,
+    deep nesting, invalid envelopes, wrong direction, or invalid payloads.
+  - `transport.py` provides `JsonlWriter` (injectable stream, lock-serialized
+    complete-line writes/flush from any worker thread, monotonic sequence
+    numbers, message/correlation IDs, validation failures do not consume a
+    sequence number, stream failures wrap as `TransportWriteError`, and the
+    sequence advances once a line reached the stream) and `JsonlReader`
+    (incremental parsing across arbitrary `str`/`bytes` chunks with a UTF-8
+    incremental decoder, blank-line skipping, malformed/invalid/unknown/
+    wrong-direction/sequence-regressing/oversized lines ignored with
+    diagnostics and overflow recovery, strict monotonic sequence by default
+    with opt-out, EOF flush of a final unterminated line, post-EOF data
+    ignored, `read_stream`). Diagnostics go to stderr via
+    `log_diagnostic_stderr`/`stderr_diagnostics`; `default_protocol_stream`
+    lazily returns process stdout; `isolated_process_stdout` redirects stray
+    `sys.stdout`/`print` output to diagnostics while yielding the dedicated
+    protocol stream. Nothing writes to or depends on `events.jsonl`.
+  - `registry.py` provides `BridgeRequestRegistry` over the existing
+    `RequestBroker`: register pending request IDs with kinds, aliases, and
+    metadata; resolve before or during waits across threads; resolve oldest
+    pending of a kind (with optional predicate); cancel/discard; timeouts keep
+    pending entries for a late reply; `cancel_all`; and `close`/`shutdown`
+    cancel pending waits, reject future registrations, and clear registry
+    bookkeeping.
+  - `presentation.py` provides `JsonlPresentation`, a `Presentation`-protocol
+    skeleton mapping output/lifecycle/streaming/approval/input hooks to
+    validated protocol frames (lazy streaming emits nothing unless `append` is
+    called). Approval/confirmation requests register before emitting
+    `approval_required` with `messageId = request_id`, enforce offered
+    choices, carry deletion challenge metadata, block on the registry, and
+    emit `approval_resolved` for resolved/rejected/cancelled/timeout/EOF
+    outcomes. `send_message` resolves pending composer input; `command`
+    resolves pending command requests; frontend `shutdown` cancels pending
+    waits without closing the registry; `handle_eof` closes it. Requests after
+    close return deterministic `eof`/cancelled results. Legacy
+    `request_approval` delegates through `ApprovalManager` under
+    `presentation_scope(self)` so approval rules remain in
+    `permissions/approval.py`. `presenter_scope` is exported from
+    `presentation/__init__.py`.
+- `tests/test_backend_bridge.py` (53 tests) covers protocol parity/validation/
+  encoding, import purity (no Rich/prompt_toolkit/LangGraph, side-effect-free
+  package load), chunked/byte/combined/malformed/oversized/EOF reader cases,
+  writer monotonic/thread-safe/atomic/failure behavior, registry thread
+  correlation/timeouts/aliases/close cleanup, adapter rendering/streaming/
+  approvals/input/commands/timeout/EOF/shutdown flows, and stdout isolation
+  against stray prints and diagnostics.
+- Not yet implemented in this package: backend process entrypoint and graph/
+  runtime/slash-command/session wiring (`hello`, `command_result`, sessions,
+  `shutdown_ack`) is TASK-011/TASK-014; streaming LLM emission is TASK-012;
+  full cancellation/shutdown semantics is TASK-013; frontend transport client
+  is TASK-016. Normal imports of `coding_agent.backend` still execute the
+  pre-existing eager `coding_agent/__init__.py` graph import, so the future
+  bridge entrypoint must isolate protocol stdout before importing it.
 
 ### Existing OpenTUI frontend (`ui/`)
 

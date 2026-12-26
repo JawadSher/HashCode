@@ -45,9 +45,9 @@ stdin):
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
-from contextvars import ContextVar
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING, Protocol, TypedDict, runtime_checkable
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
@@ -73,6 +73,7 @@ __all__ = [
     "ToolActivityEntry",
     "default_presenter_factory",
     "get_presenter",
+    "presenter_scope",
     "reset_presenter",
     "set_presenter",
 ]
@@ -361,8 +362,23 @@ def set_presenter(presenter: Presentation) -> None:
 
 
 def reset_presenter() -> None:
-    """Clear the explicit presenter for the current context.
+    """Clear the explicit presenter for the current execution context.
 
     The next ``get_presenter()`` falls back to the default adapter.
     """
     _presenter.set(None)
+
+
+@contextmanager
+def presenter_scope(presenter: Presentation) -> Iterator[Presentation]:
+    """Temporarily bind ``presenter`` for the current execution context.
+
+    Useful for adapters that delegate back through ``get_presenter()``: the
+    previous context value is restored on exit and other threads are
+    unaffected.
+    """
+    token: Token = _presenter.set(presenter)
+    try:
+        yield presenter
+    finally:
+        _presenter.reset(token)

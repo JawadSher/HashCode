@@ -544,3 +544,86 @@ actually created and verified.
 - **Next available task:** None until explicit user authorization; TASK-010
   is dependency-eligible after TASK-009 (TASK-011 additionally depends on
   TASK-010).
+
+## TASK-010 — Implement Python JSONL bridge transport and request correlation
+
+- **Status:** DONE
+- **Completion date:** 2026-12-26
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:**
+  - Added `src/coding_agent/backend/` (import-side-effect free, no Rich/
+    prompt_toolkit/LangGraph imports, never touches `events.jsonl`):
+    - `protocol.py` mirrors `ui/src/protocol.ts` version 1 schema and
+      validation in Python (envelope/sequence/event/command/payload
+      validators with strict required/optional field, enum, choices,
+      direction, correlation, and command-name rules; `ValidationResult` and
+      `ProtocolValidationError`; parse/decode helpers never raise on malformed
+      JSON, deep nesting, non-JSON constants, invalid envelopes, wrong
+      direction, or invalid payloads; `encode_*` validates and serializes one
+      compact newline-terminated JSON line with CR/LF escaped, deterministic
+      fallback message IDs, and wrapped serialization errors).
+    - `transport.py` adds `JsonlWriter` (injectable stream, lock-serialized
+      atomic complete-line writes/flush, monotonic sequence numbers, message
+      and correlation IDs, validation failures leave the sequence unchanged,
+      stream failures wrap as `TransportWriteError`, sequence advances once a
+      line reached the stream) and `JsonlReader` (arbitrary text/bytes chunks
+      with incremental UTF-8 decoding, blank-line skipping, malformed/invalid/
+      unknown/wrong-direction/sequence-regressing/oversized line skipping with
+      diagnostics and overflow recovery, EOF flush of a final unterminated
+      line, post-EOF data ignored, `read_stream`). Diagnostics helpers write
+      to stderr; `default_protocol_stream` lazily returns process stdout and
+      `isolated_process_stdout` redirects stray stdout to diagnostics while
+      yielding the dedicated protocol stream.
+    - `registry.py` adds `BridgeRequestRegistry` over `RequestBroker` with
+      request kinds, aliases (resolve before or during wait), metadata
+      snapshots, oldest-kind resolution, per-request cancel/discard, timeouts
+      leaving entries for a late reply, `cancel_all`, and `close`/`shutdown`
+      which cancel pending waits, reject new registrations, and clear
+      registry bookkeeping.
+    - `presentation.py` adds `JsonlPresentation`, a `Presentation` skeleton
+      emitting validated protocol events for conversation/error/status/theme/
+      final report/tool lifecycle/agent status and lazy streamed assistant
+      output. Approval/confirmation hooks register before emitting
+      `approval_required` with `messageId = request_id`, enforce offered
+      choices, carry deletion challenges, block on the registry, and emit
+      `approval_resolved` for resolved/rejected/cancelled/timeout/EOF
+      outcomes; closed-registry requests return deterministic `eof`/cancelled
+      results. `send_message` resolves pending composer input, `command`
+      resolves pending command requests, frontend `shutdown` cancels pending
+      requests without closing the registry, and `handle_eof` closes it.
+      Legacy `request_approval` delegates through `ApprovalManager` under a
+      scoped presenter so approval rules stay in the approval layer.
+  - Added `presenter_scope` to `presentation/base.py` and exported it from
+    `presentation/__init__.py`.
+- **Files changed/created:**
+  - `src/coding_agent/backend/__init__.py`, `protocol.py`, `transport.py`,
+    `registry.py`, `presentation.py` (new)
+  - `src/coding_agent/presentation/base.py`, `presentation/__init__.py`
+  - `tests/test_backend_bridge.py` (new, 53 tests)
+  - `docs/opentui/tasks/TASK-010.md`, `docs/opentui/TASK_BOARD.md`,
+    `docs/opentui/CURRENT_TASK.md`, `docs/opentui/PROGRESS_LOG.md`,
+    `docs/opentui/ARCHITECTURE.md`
+- **Tests executed:**
+  - `uv run python -m unittest tests.test_backend_bridge -v` -> 53 tests, OK.
+  - `uv run python -m unittest discover -s tests` -> Ran 680 tests in
+    133.970s, OK (skipped=2) (baseline 627; +53 new tests, no regressions).
+- **Architecture decisions:** Protocol validation/serialization, JSONL
+  framing, request correlation, and protocol presentation mapping now live in
+  the Rich-free `coding_agent.backend` package; business rules stay in
+  `ApprovalManager`/runtime/commands and will be wired by TASK-011. The writer
+  is the sole owner of protocol stdout (injectable for tests); diagnostics go
+  to stderr; `events.jsonl` remains independent. Pending requests are keyed
+  by request ID with optional aliases/kinds over the shared request broker so
+  the reader thread can resolve worker-thread waits deterministically.
+- **Known limitations / follow-ups:** No CLI/graph integration, `hello`/
+  `command_result`/session protocol wiring (TASK-011), streaming LLM
+  integration (TASK-012), full runtime cancellation/shutdown semantics
+  (TASK-013), session operations protocol (TASK-014), or frontend transport
+  (TASK-016) yet. Normal `import coding_agent.backend` still triggers the
+  pre-existing eager graph import in `coding_agent/__init__.py`; purity is
+  enforced by loading the backend package without parent init (a future bridge
+  entrypoint must isolate stdout before heavy imports). TASK-028/029/030 remain
+  TODO with unmet dependencies; genuine Windows ARM64 verification is tracked
+  by TASK-031 and no ARM64 support is claimed.
+- **Next available task:** None until explicit user authorization; TASK-011
+  is dependency-eligible after TASK-010.

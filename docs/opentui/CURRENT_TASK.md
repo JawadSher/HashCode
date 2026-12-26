@@ -2,17 +2,35 @@
 
 ## Active task
 
-None. TASK-009 is DONE. No task is IN_PROGRESS; wait for explicit user
-authorization before starting the next task (TASK-010 is dependency-eligible).
+None. TASK-010 is DONE. No task is IN_PROGRESS; wait for explicit user
+authorization before starting the next task.
 
 ## Next available task
 
-TASK-010 (Python JSONL bridge transport and request correlation) is
-dependency-eligible. TASK-011 depends on TASK-010, so it becomes eligible only
-after TASK-010 is DONE. Do not start any task without explicit user
+TASK-011 (Integrate backend bridge with LangGraph runtime and slash commands)
+is dependency-eligible now that TASK-010 is DONE (its dependencies are
+TASK-005, TASK-007, TASK-008, TASK-009, and TASK-010). TASK-028/029/030 remain
+gated by unmet dependencies. Do not start any task without explicit user
 authorization.
 
 ## Completed recently
+
+- TASK-010: added the import-side-effect-free `src/coding_agent/backend/`
+  package implementing the JSONL bridge skeleton: `protocol.py` mirrors
+  `ui/src/protocol.ts` validation/framing helpers with strict runtime
+  validation and safe encode/decode errors; `transport.py` provides a
+  thread-safe monotonic `JsonlWriter`, an incremental non-throwing
+  `JsonlReader` (arbitrary text/bytes chunking, malformed/invalid/oversized
+  line tolerance, sequence enforcement, diagnostics, EOF flush), stderr
+  diagnostic helpers, and `isolated_process_stdout`; `registry.py` adds
+  kind/alias-aware `BridgeRequestRegistry` with deterministic
+  timeout/cancel/EOF handling; `presentation.py` adds `JsonlPresentation`
+  mapping presentation output/lifecycle/approval/input hooks to protocol
+  events and correlated blocking requests. Added `presenter_scope` to the
+  presentation boundary. Added 53 tests in `tests/test_backend_bridge.py`;
+  full suite 680 tests OK (skipped=2), baseline 627. No graph/runtime wiring
+  (TASK-011) or frontend transport (TASK-016) yet; existing CLI/legacy behavior
+  and `events.jsonl` unchanged.
 
 - TASK-009: extracted persistent-session operations into reusable
   `src/coding_agent/session_service.py` (session ID validation/generation,

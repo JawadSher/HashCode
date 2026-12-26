@@ -17,7 +17,7 @@ instruction.
 | TASK-007 | Extract slash command execution service preserving existing commands | B | TASK-005, TASK-006 | DONE |
 | TASK-008 | Emit tool lifecycle and agent status events at runtime boundaries | B | TASK-004 | DONE |
 | TASK-009 | Extract session operations service shared by CLI and backend bridge | B | TASK-001 | DONE |
-| TASK-010 | Implement Python JSONL bridge transport and request correlation | C | TASK-003, TASK-004, TASK-006 | TODO |
+| TASK-010 | Implement Python JSONL bridge transport and request correlation | C | TASK-003, TASK-004, TASK-006 | DONE |
 | TASK-011 | Integrate backend bridge with LangGraph runtime and slash commands | C | TASK-005, TASK-007, TASK-008, TASK-009, TASK-010 | TODO |
 | TASK-012 | Add visible assistant streaming through LLM client, presentation, and bridge | C | TASK-005, TASK-011 | TODO |
 | TASK-013 | Add cancellation and clean shutdown to backend bridge | C | TASK-011 | TODO |
