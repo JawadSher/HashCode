@@ -362,7 +362,7 @@ class CommandService:
             activity_enabled: bool | None = None,
             undo_status: str | None = None,
         ) -> CommandResult:
-            return CommandResult(
+            result = CommandResult(
                 handled=True,
                 command=command_name if command_name is not None else command.name,
                 argument=command.argument,
@@ -375,6 +375,10 @@ class CommandService:
                 activity_enabled=activity_enabled,
                 undo_status=undo_status,
             )
+            observer = getattr(active, "observe_command_result", None)
+            if callable(observer):
+                observer(result)
+            return result
 
         if command.name in _EXIT_ALIASES:
             output("Goodbye.", "muted")

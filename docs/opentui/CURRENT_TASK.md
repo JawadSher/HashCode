@@ -2,16 +2,16 @@
 
 ## Active task
 
-None. TASK-010 is DONE. No task is IN_PROGRESS; wait for explicit user
-authorization before starting the next task.
+TASK-011 (Integrate backend bridge with LangGraph runtime and slash commands)
+is DONE. All acceptance criteria met; see TASK-011.md for completion details.
+TASK-012+ require explicit user authorization after TASK-011 is reported DONE.
 
 ## Next available task
 
-TASK-011 (Integrate backend bridge with LangGraph runtime and slash commands)
-is dependency-eligible now that TASK-010 is DONE (its dependencies are
-TASK-005, TASK-007, TASK-008, TASK-009, and TASK-010). TASK-028/029/030 remain
-gated by unmet dependencies. Do not start any task without explicit user
-authorization.
+TASK-011 is complete. TASK-012 (token-level LLM streaming) and TASK-013
+(full cancellation/forced shutdown) become authorized next. TASK-028/029/030
+remain gated by unmet dependencies. Do not start any task without explicit
+user authorization.
 
 ## Completed recently
 

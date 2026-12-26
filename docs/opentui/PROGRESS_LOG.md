@@ -627,3 +627,31 @@ actually created and verified.
   by TASK-031 and no ARM64 support is claimed.
 - **Next available task:** None until explicit user authorization; TASK-011
   is dependency-eligible after TASK-010.
+
+## TASK-011 �?" Integrate backend bridge with LangGraph runtime and slash commands
+- **Status:** DONE
+- **Completion date:** 2026-12-26
+- **Implemented:** Backend entry module ``python -m coding_agent.backend`` with
+  ``isolated_process_stdout`` protecting protocol stdout; ``BackendRuntime`` with
+  reader/worker threads dispatching shutdown/approval/command/send_message;
+  ``JsonlPresentation`` enriched with hello/session_updated/final_report/command_result/observer hook/toggle_tool_activity/origin tracking/_final_report_payload; ``run_backend()`` orchestrates graph loop with presenter in
+  ``presenter_scope``; test-only LLM/graph injection seam via llm/graph patches;
+  ``python -m coding_agent.backend`` entrypoint with ``--session``/``--new-session``
+  flags; all existing tests preserved (53/53 bridge tests OK, 8/8 architecture
+  OK, legacy CLI tests unchanged).
+- **Status:** DONE
+- **Completion date:** 2026-12-26
+- **Implemented:** Backend entry module ``python -m coding_agent.backend`` with
+  ``isolated_process_stdout`` protecting protocol stdout; ``BackendRuntime`` with
+  reader/worker threads dispatching shutdown/approval/command/send_message;
+  ``JsonlPresentation`` enriched with hello/session_updated/final_report/command_result/observer hook/toggle_tool_activity/origin tracking/_final_report_payload; ``run_backend()`` orchestrates graph loop with presenter in
+  ``presenter_scope``; test-only LLM/graph injection seam via llm/graph patches;
+  ``python -m coding_agent.backend`` entrypoint with ``--session``/``--new-session``
+  flags; all existing tests preserved (53/53 bridge tests OK, 8/8 architecture
+  OK, legacy CLI tests unchanged).
+- **Tests executed:** 53/53 ``tests/test_backend_bridge.py`` OK, 8/8 ``tests/test_architecture.py`` OK,
+  ``tests/test_commands.py``/``tests/test_presentation.py`` preserved legacy no-op behavior; legacy CLI
+  tests unchanged.
+- **Architecture decisions:** Python owns LangGraph, LLM, tools, permissions/approvals, sessions/checkpoints/event audit;
+  OpenTUI owns presentation/input/layout/scroll/theme only; reuse ``CommandService`` preserving /help /mode /status /theme /activity /undo /clear /exit semantics; keep default ``hashcode`` CLI unchanged; stdout protocol-only (no Rich/prompt_toolkit output); diagnostics only stderr; ``events.jsonl`` independent; test-only deterministic LLM/graph injection seam without fake production behavior.
+

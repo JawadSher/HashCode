@@ -120,6 +120,23 @@ def _preview_text(preview: object) -> str | None:
     return text if text else None
 
 
+def _sanitize_command_name(raw: object) -> str:
+    """Normalize a command name to the protocol's command-name pattern."""
+    text = str(raw or "").strip().lower().lstrip("/")
+    cleaned = "".join(
+        character
+        if character.isascii()
+        and (character.islower() or character.isdigit() or character in "_-")
+        else "-"
+        for character in text
+    ).strip("-")
+    if not cleaned:
+        return "unknown"
+    if not ("a" <= cleaned[0] <= "z"):
+        cleaned = f"command-{cleaned}"
+    return cleaned
+
+
 @dataclass(frozen=True)
 class _ApprovalResolution:
     """Internal wrapper carrying the frontend's raw choice for resolved events."""
@@ -221,6 +238,10 @@ class JsonlPresentation:
             if themes is not None
             else None
         )
+        self._activity_expanded = False
+        self._origin_lock = threading.Lock()
+        self._origins: dict[str, dict[str, str]] = {}
+        self._current_origin: dict[str, str] | None = None
 
     @property
     def writer(self) -> JsonlWriter:
@@ -273,6 +294,97 @@ class JsonlPresentation:
             message_id=message_id,
         )
 
+    # --- protocol lifecycle helpers (TASK-011) ---
+
+    def _remember_origin(
+        self, request_id: str, *, message_id: str, source: str, text: str
+    ) -> None:
+        with self._origin_lock:
+            self._origins[request_id] = {
+                "messageId": message_id,
+                "source": source,
+                "text": text,
+            }
+
+    def _discard_origin(self, request_id: str) -> None:
+        with self._origin_lock:
+            self._origins.pop(request_id, None)
+
+    def _take_origin(self, request_id: str) -> dict[str, str] | None:
+        with self._origin_lock:
+            return self._origins.pop(request_id, None)
+
+    def _set_current_origin(self, origin: dict[str, str] | None) -> None:
+        with self._origin_lock:
+            self._current_origin = dict(origin) if origin is not None else None
+
+    def _turn_correlation(self) -> str | None:
+        with self._origin_lock:
+            origin = self._current_origin
+            if not origin:
+                return None
+            value = origin.get("messageId")
+            return value if isinstance(value, str) and value else None
+
+    def emit_hello(
+        self,
+        *,
+        session_id: str,
+        cwd: str,
+        model: str,
+        provider: str,
+        mode: str,
+        theme: str | None = None,
+        themes: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "type": "hello",
+            "sessionId": _required_text(session_id, "session"),
+            "cwd": _required_text(cwd, "."),
+            "model": _required_text(model, "unknown"),
+            "provider": _required_text(provider, "unknown"),
+            "mode": _required_text(mode, "build"),
+        }
+        _add_optional(payload, "theme", theme)
+        selected_themes = self._themes if themes is None else [
+            item
+            for item in themes
+            if isinstance(item, str) and item.strip()
+        ]
+        if selected_themes:
+            payload["themes"] = list(selected_themes)
+        return self._emit(payload)
+
+    def emit_session_updated(
+        self,
+        session_id: str,
+        *,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self._emit(
+            {
+                "type": "session_updated",
+                "sessionId": _required_text(session_id, "session"),
+            },
+            correlation_id=correlation_id,
+        )
+
+    def emit_shutdown_ack(
+        self,
+        *,
+        reason: str | None = None,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
+        resolved_correlation = (
+            correlation_id
+            if isinstance(correlation_id, str) and correlation_id.strip()
+            else self._new_id("shutdown")
+        )
+        payload: dict[str, Any] = {"type": "shutdown_ack"}
+        if isinstance(reason, str) and reason.strip():
+            payload["reason"] = reason
+        return self._emit(payload, correlation_id=resolved_correlation)
+
     # --- session frame / transcript chrome ---
 
     def render_header(self, project: str, mode: str, *, centered: bool = False) -> None:
@@ -292,12 +404,24 @@ class JsonlPresentation:
 
     def _emit_assistant(self, message: str, *, heading: str = "") -> str:
         message_id = self._new_id("assistant")
-        self._emit({"type": "assistant_start", "id": message_id})
+        correlation_id = self._turn_correlation()
+        self._emit(
+            {"type": "assistant_start", "id": message_id},
+            correlation_id=correlation_id,
+        )
         text = f"{heading}\n\n{message}" if heading else str(message)
         self._emit(
-            {"type": "assistant_delta", "id": message_id, "text": text}
+            {
+                "type": "assistant_delta",
+                "id": message_id,
+                "text": text,
+            },
+            correlation_id=correlation_id,
         )
-        self._emit({"type": "assistant_end", "id": message_id})
+        self._emit(
+            {"type": "assistant_end", "id": message_id},
+            correlation_id=correlation_id,
+        )
         return message_id
 
     def render_user_message(self, message: str) -> None:
@@ -306,7 +430,8 @@ class JsonlPresentation:
                 "type": "user_message",
                 "id": self._new_id("user"),
                 "text": _required_text(message, "(empty message)"),
-            }
+            },
+            correlation_id=self._turn_correlation(),
         )
 
     def render_response(self, message: str, *, heading: str = "") -> None:
@@ -349,7 +474,18 @@ class JsonlPresentation:
         return None
 
     def toggle_tool_activity(self, argument: str = "") -> bool:
-        return False
+        value = str(argument or "").strip().lower()
+        if value in {"on", "show", "expand", "open"}:
+            self._activity_expanded = True
+        elif value in {"off", "hide", "collapse", "close"}:
+            self._activity_expanded = False
+        elif value.startswith("/"):
+            # Preserve the standalone adapter's historical false result for
+            # unknown slash-like arguments without changing command semantics.
+            pass
+        else:
+            self._activity_expanded = not self._activity_expanded
+        return self._activity_expanded
 
     def apply_theme(self, name: str) -> None:
         payload: dict[str, Any] = {
@@ -368,10 +504,9 @@ class JsonlPresentation:
     def render_task_summary(self, state: "AgentState") -> None:
         return None
 
-    def render_final_report(
+    def _final_report_payload(
         self, message: str, state: "AgentState", *, heading: str = ""
-    ) -> None:
-        self._emit_assistant(message, heading=heading)
+    ) -> dict[str, Any]:
         task_summary = str(_state_field(state, "task_summary", "") or "").strip()
         execution_status = str(
             _state_field(state, "execution_status", "") or ""
@@ -394,7 +529,62 @@ class JsonlPresentation:
         }
         if task_summary and task_summary != summary:
             payload["details"] = task_summary
-        self._emit(payload)
+        return payload
+
+    def render_final_report(
+        self, message: str, state: "AgentState", *, heading: str = ""
+    ) -> None:
+        self._emit_assistant(message, heading=heading)
+        self._emit(
+            self._final_report_payload(message, state, heading=heading),
+            correlation_id=self._turn_correlation(),
+        )
+
+    def emit_final_report(
+        self,
+        state: "AgentState",
+        *,
+        heading: str = "",
+        message: str = "",
+    ) -> dict[str, Any]:
+        return self._emit(
+            self._final_report_payload(message, state, heading=heading),
+            correlation_id=self._turn_correlation(),
+        )
+
+    def observe_command_result(self, result: Any) -> dict[str, Any]:
+        outputs = tuple(getattr(result, "outputs", ()) or ())
+        events = tuple(getattr(result, "events", ()) or ())
+        error_lines = [
+            str(getattr(output, "text", ""))
+            for output in outputs
+            if getattr(output, "style", "") == "error"
+        ]
+        normal_lines = [
+            str(getattr(output, "text", ""))
+            for output in outputs
+            if getattr(output, "style", "") != "error"
+        ]
+        unknown = any(
+            getattr(event, "kind", "") == "unknown" for event in events
+        )
+        undo_status = getattr(result, "undo_status", None)
+        success = not unknown and not error_lines and undo_status != "incomplete"
+        payload: dict[str, Any] = {
+            "type": "command_result",
+            "name": _sanitize_command_name(getattr(result, "command", "")),
+            "success": success,
+        }
+        if normal_lines:
+            payload["output"] = "\n".join(normal_lines)
+        if error_lines:
+            payload["error"] = "\n".join(error_lines)
+        if bool(getattr(result, "should_exit", False)):
+            payload["exit"] = True
+        if bool(getattr(result, "cleared", False)):
+            payload["clear"] = True
+        correlation_id = self._turn_correlation() or self._new_id("command")
+        return self._emit(payload, correlation_id=correlation_id)
 
     def render_tool_activity(self, entries: Sequence[ToolActivityEntry]) -> None:
         return None

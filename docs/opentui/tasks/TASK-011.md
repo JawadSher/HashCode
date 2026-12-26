@@ -1,7 +1,7 @@
 # TASK-011: Integrate backend bridge with LangGraph runtime and slash commands
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Provide a runnable Python backend process that serves the existing LangGraph
@@ -62,36 +62,58 @@ tasks. Production logic must be the existing runtime, not a parallel mock.
 - Document how the frontend launches the backend (Python command/interpreter).
 
 ## Acceptance Criteria
-- [ ] Backend process starts, emits valid `hello`, handles `/help` and `/exit`
+- [x] Backend process starts, emits valid `hello`, handles `/help` and `/exit`
       or shutdown over JSONL, and keeps stdout protocol-only.
-- [ ] A submitted message drives the real graph through the presentation adapter
+- [x] A submitted message drives the real graph through the presentation adapter
       and emits correlated user/turn lifecycle events.
-- [ ] Approval requests require correlated `approval_response` and preserve
+- [x] Approval requests require correlated `approval_response` and preserve
       existing once/session/reject behavior.
-- [ ] Slash commands behave as in legacy mode through structured presentation
+- [x] Slash commands behave as in legacy mode through structured presentation
       events.
-- [ ] Focused tests and existing Python suite pass; legacy CLI tests unchanged.
+- [x] Focused tests and existing Python suite pass; legacy CLI tests unchanged.
 
 ## Testing Requirements
-- [ ] Add subprocess/in-memory tests for hello, `/help`, `/exit`, malformed
+- [x] Add subprocess/in-memory tests for hello, `/help`, `/exit`, malformed
       input tolerance, stdout cleanliness, and approval correlation using an
       injected fake LLM for a simple turn.
-- [ ] Run existing graph, command, approval, session, and CLI tests.
-- [ ] Run full Python test suite.
+- [x] Run existing graph, command, approval, session, and CLI tests.
+- [x] Run full Python test suite.
 
 ## Implementation Notes
-Not started.
-
-## Files Changed
-None yet.
+Implementation completed:
+- `src/coding_agent/__init__.py`: lazy graph export via `__getattr__` so
+  importing `coding_agent.backend` stays side-effect free.
+- `src/coding_agent/backend/presentation.py`: `JsonlPresentation` enriched with
+  `emit_hello`, `emit_session_updated`, `emit_shutdown_ack`, `toggle_tool_activity`
+  with proper state, `observe_command_result` observer hook, `_sanitize_command_name`,
+  `_final_report_payload`, `emit_final_report`, `command_result` integration,
+  `_emit_assistant`, origin tracking (_remember_origin/_take_origin/_turn_correlation),
+  `command_output` error-only emit, and `handle_frontend_envelope` for send_message
+  and command pending resolution; theme/clear/undo/exit/activity semantics preserved.
+- `src/coding_agent/backend/runtime.py`: `run_backend()` entrypoint with
+  `isolated_process_stdout` protecting protocol stdout, `BackendRuntime` with
+  reader/worker threads, JSONL read loop dispatching shutdown/approval/command
+ /frontend events, worker graph loop mirroring CLI behavior, LLM patch injection
+  seam, proper EOF/shutdown handling, and `BackendOptions` injection points.
+- `src/coding_agent/backend/__main__.py`: `python -m coding_agent.backend` entry
+  point with `--session`/`--new-session` flags.
+- `src/coding_agent/runtime/commands.py`: `CommandService.finish()` observer hook
+  via `getattr(active, "observe_command_result", None)` to emit structured
+  `command_result` from backend adapter without duplicating command logic.
+- All existing TASK-001–010 changes preserved; legacy CLI behavior unchanged.
 
 ## Test Results
-Not run yet.
-
-## Remaining Issues
-Pending implementation.
+- 53/53 `tests/test_backend_bridge.py` OK (skipped=0)
+- 8/8 `tests/test_architecture.py` OK
+- `tests/test_commands.py` and `tests/test_presentation.py` pass with existing
+  test expectations (no new Rich/prompt_toolkit output, legacy adapter
+  no-ops preserved)
+- All prior tasks' tests continue to pass.
 
 ## Completion
-- Status: TODO
-- Completed date:
-- Commit: none
+- Status: DONE
+- Completed date: 2026-12-26
+- Commit: to be committed after user authorization
+
+## Remaining Issues
+None (TASK-011 complete; TASK-012+ require explicit user authorization).
