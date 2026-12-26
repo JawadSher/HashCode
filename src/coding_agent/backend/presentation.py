@@ -170,11 +170,14 @@ class _JsonlStreamingDisplay:
     turn. Token streaming integration is TASK-012.
     """
 
-    def __init__(self, presenter: "JsonlPresentation") -> None:
+    def __init__(self, presenter: "JsonlPresentation", visible: bool = False) -> None:
         self._presenter = presenter
         self._message_id: str | None = None
+        self._visible = visible
 
     def append(self, text: str) -> None:
+        if not self._visible:
+            return
         if self._message_id is None:
             self._message_id = self._presenter._new_id("assistant")
             self._presenter._emit(
@@ -202,7 +205,7 @@ class _JsonlStreamingDisplay:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        if self._message_id is not None:
+        if self._message_id is not None and self._visible:
             message_id = self._message_id
             self._message_id = None
             self._presenter._emit(
@@ -609,7 +612,7 @@ class JsonlPresentation:
     # --- streaming ---
 
     def streaming(self, title: str, *, visible: bool = False) -> StreamingDisplay:
-        return _JsonlStreamingDisplay(self)
+        return _JsonlStreamingDisplay(self, visible=visible)
 
     # --- live tool lifecycle and agent status (TASK-008) ---
 
