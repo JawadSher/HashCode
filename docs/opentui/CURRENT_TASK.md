@@ -23,8 +23,8 @@ authorization.
   `cli.py` now delegates list/delete and interactive session setup/resume
   carry to the service with identical messages, return codes, parser flags,
   and patch seams. Added 17 tests in `tests/test_session_service.py`; existing
-  session/CLI/presentation tests pass (76); full suite result in
-  `PROGRESS_LOG.md`.
+  session/CLI/presentation tests pass (76); full suite 627 tests OK
+  (skipped=2).
 
 - TASK-008: added live tool lifecycle and agent status events at runtime
   boundaries. New `runtime/lifecycle.py` (status/outcome constants mirroring

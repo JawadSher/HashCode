@@ -1,7 +1,7 @@
 # TASK-009: Extract session operations service shared by CLI and backend bridge
 
 ## Status
-IN_PROGRESS
+DONE
 
 ## Objective
 Move persistent session listing, lookup, creation/resume state preparation, and
@@ -97,7 +97,8 @@ storage or validation logic.
 - `uv run python -m unittest tests.test_persistent_sessions
   tests.test_presentation tests.test_cli_loop tests.test_architecture` -> 76
   tests, OK.
-- Full suite result recorded in `PROGRESS_LOG.md`.
+- Full suite: `uv run python -m unittest discover -s tests` -> Ran 627 tests
+  in 151.990s, OK (skipped=2); baseline 610, +17 new tests, no regressions.
 
 ## Remaining Issues
 None.

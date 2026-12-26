@@ -526,7 +526,8 @@ actually created and verified.
   - `uv run python -m unittest tests.test_persistent_sessions
     tests.test_presentation tests.test_cli_loop tests.test_architecture` -> 76
     tests, OK.
-  - Full suite: PENDING_FULL_SUITE_RESULT
+  - `uv run python -m unittest discover -s tests` -> Ran 627 tests in
+    151.990s, OK (skipped=2) (baseline 610; +17 new tests, no regressions).
 - **Architecture decisions:** Session storage/validation/persistence resolution
   belongs to Python in one service shared by the CLI and the future backend
   bridge; presentation (printing, exit codes, presenter notices) stays in the
