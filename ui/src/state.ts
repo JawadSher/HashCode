@@ -1,4 +1,10 @@
-import type { BackendEvent, ToolOutcome } from "./protocol";
+import type {
+  ApprovalChoice,
+  ApprovalResolutionStatus,
+  BackendEvent,
+  DeletionChallenge,
+  ToolOutcome,
+} from "./protocol";
 import {
   DEFAULT_THEME_NAME,
   THEME_NAMES,
@@ -55,6 +61,33 @@ export type AppError = {
 
 export const MAX_ERROR_HISTORY = 20;
 
+/**
+ * One pending or resolved approval request as reported by the backend.
+ *
+ * The frontend only represents backend state; every approval/permission
+ * decision (including typed deletion validation) stays in Python.
+ */
+export type ApprovalRequestState = {
+  id: string;
+  prompt: string;
+  choices: ApprovalChoice[];
+  stage?: string;
+  tool?: string;
+  target?: string;
+  reason?: string;
+  /** Bounded preview text already sanitized by the backend. */
+  preview?: string;
+  /** Bounded unified diff text already sanitized by the backend. */
+  diff?: string;
+  deletionChallenge?: DeletionChallenge;
+  /** Set once the backend reports `approval_resolved` for this request. */
+  resolved?: {
+    choice: ApprovalChoice;
+    status: ApprovalResolutionStatus;
+    message?: string;
+  };
+};
+
 export type AppState = {
   messages: Message[];
   status: string;
@@ -62,6 +95,7 @@ export type AppState = {
   connection: ConnectionStatus;
   toolActivities: ToolActivity[];
   errors: AppError[];
+  approvalRequests: ApprovalRequestState[];
   sessionId: string;
   cwd: string;
   model: string;
@@ -93,6 +127,7 @@ export const initialState: AppState = {
   connection: "connecting",
   toolActivities: [],
   errors: [],
+  approvalRequests: [],
   sessionId: "",
   cwd: "",
   model: "",
@@ -175,6 +210,34 @@ export function selectRunningToolActivities(
   activities: readonly ToolActivity[],
 ): ToolActivity[] {
   return activities.filter((activity) => activity.status === "running");
+}
+
+function upsertApprovalRequest(
+  requests: ApprovalRequestState[],
+  id: string,
+  update: (existing: ApprovalRequestState | undefined) => ApprovalRequestState,
+): ApprovalRequestState[] {
+  const index = requests.findIndex((request) => request.id === id);
+  if (index < 0) return [...requests, update(undefined)];
+  return requests.map((request, current) =>
+    current === index ? update(request) : request,
+  );
+}
+
+/** The first still-pending approval, if any (approval display order). */
+export function selectPendingApproval(
+  requests: readonly ApprovalRequestState[],
+): ApprovalRequestState | null {
+  return requests.find((request) => request.resolved === undefined) ?? null;
+}
+
+export function selectResolvedApproval(
+  requests: readonly ApprovalRequestState[],
+): ApprovalRequestState | null {
+  for (let index = requests.length - 1; index >= 0; index -= 1) {
+    if (requests[index].resolved !== undefined) return requests[index];
+  }
+  return null;
 }
 
 export function applyEvent(
@@ -344,6 +407,63 @@ export function applyEvent(
     case "approval_required":
       next.status = "approval";
       next.detail = event.prompt;
+      next.approvalRequests = upsertApprovalRequest(
+        next.approvalRequests,
+        event.id,
+        (existing) => ({
+          ...(existing ?? {}),
+          id: event.id,
+          prompt: event.prompt,
+          choices: [...event.choices],
+          status: undefined,
+          ...(event.stage !== undefined ? { stage: event.stage } : {}),
+          ...(event.tool !== undefined ? { tool: event.tool } : {}),
+          ...(event.target !== undefined ? { target: event.target } : {}),
+          ...(event.reason !== undefined ? { reason: event.reason } : {}),
+          ...(event.preview !== undefined ? { preview: event.preview } : {}),
+          ...(event.diff !== undefined ? { diff: event.diff } : {}),
+          ...(event.deletionChallenge !== undefined
+            ? { deletionChallenge: event.deletionChallenge }
+            : {}),
+          resolved: undefined,
+        }),
+      );
+      break;
+    case "approval_resolved":
+      next.approvalRequests = upsertApprovalRequest(
+        next.approvalRequests,
+        event.id,
+        (existing) =>
+          existing
+            ? {
+                ...existing,
+                resolved: {
+                  choice: event.choice,
+                  status: event.status,
+                  ...(event.message !== undefined
+                    ? { message: event.message }
+                    : {}),
+                },
+              }
+            : {
+                id: event.id,
+                prompt: "Approval request",
+                choices: [event.choice],
+                resolved: {
+                  choice: event.choice,
+                  status: event.status,
+                  ...(event.message !== undefined
+                    ? { message: event.message }
+                    : {}),
+                },
+              },
+      );
+      if (selectPendingApproval(next.approvalRequests) === null) {
+        next.status = "idle";
+        next.detail = "Approval resolved";
+      } else {
+        next.status = "approval";
+      }
       break;
     case "session_updated":
       next.sessionId = event.sessionId;
