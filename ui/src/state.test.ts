@@ -7,6 +7,8 @@ import {
   isAgentBusyStatus,
   recordAppError,
   selectLatestError,
+  selectPendingApproval,
+  selectResolvedApproval,
   selectRunningToolActivities,
   setConnectionStatus,
 } from "./state";
@@ -81,6 +83,39 @@ describe("applyEvent", () => {
     });
     expect(connected.connection).toBe("connected");
     expect(connected.status).toBe("idle");
+  });
+
+  it("stores approval requests and resolution correlation", () => {
+    const required = applyEvent(initialState, 0, {
+      type: "approval_required",
+      id: "approval-1",
+      prompt: "Allow deleting demo.txt?",
+      choices: ["once", "reject"],
+      stage: "delete_file",
+      tool: "delete",
+      target: "demo.txt",
+      deletionChallenge: { kind: "file", expectedText: "yes" },
+    });
+
+    expect(selectPendingApproval(required.approvalRequests)?.id).toBe(
+      "approval-1",
+    );
+    expect(required.status).toBe("approval");
+
+    const resolved = applyEvent(required, 1, {
+      type: "approval_resolved",
+      id: "approval-1",
+      choice: "reject",
+      status: "rejected",
+      message: "Declined",
+    });
+    expect(selectPendingApproval(resolved.approvalRequests)).toBeNull();
+    expect(selectResolvedApproval(resolved.approvalRequests)?.resolved).toEqual({
+      choice: "reject",
+      status: "rejected",
+      message: "Declined",
+    });
+    expect(resolved.status).toBe("idle");
   });
 
   it("tracks tool activity lifecycle by stable ID in first-appearance order", () => {

@@ -9,7 +9,7 @@ import type { ThemeTokens } from "../../themes/tokens";
 import { truncateDisplayText } from "../../utils/display";
 import {
   approvalChoiceLabel,
-  confirmationForChoice,
+  approvalResponse,
   deletionChallengeHint,
   isDeletionApproval,
   nextChoiceIndex,
@@ -94,15 +94,13 @@ export function ApprovalPanelView({
   focused = true,
   onConfirmChange,
 }: ApprovalPanelViewProps) {
-  const offered = useMemo(
-    () => offeredChoices(request.choices),
-    [request.choices],
-  );
+  const offered = offeredChoices(request.choices);
   const deletion = isDeletionApproval(request);
   const challenge = request.deletionChallenge;
   const risk = riskFromStage(request.stage);
   const riskColor = risk === "danger" ? tokens.error : tokens.warning;
-  const resolved = request.resolved !== undefined;
+  const resolvedRequest = request.resolved;
+  const resolved = resolvedRequest !== undefined;
   const confirmationValid =
     challenge === undefined || validateDeletionConfirmation(confirmation, challenge);
   const submitDisabled = resolved || (deletion && !confirmationValid);
@@ -243,9 +241,9 @@ export function ApprovalPanelView({
           wrapMode="word"
           width="100%"
         >
-          ✓ Resolved: {request.resolved.status}
-          {request.resolved.message !== undefined
-            ? ` — ${truncateDisplayText(request.resolved.message, 120)}`
+          ✓ Resolved: {resolvedRequest.status}
+          {resolvedRequest.message !== undefined
+            ? ` — ${truncateDisplayText(resolvedRequest.message, 120)}`
             : ""}
         </text>
       ) : (
@@ -281,7 +279,7 @@ export function ApprovalPanel({
   request,
   onRespond,
   active = true,
-  initialSelectedIndex = 0,
+  initialSelectedIndex,
   initialConfirmation = "",
 }: ApprovalPanelProps) {
   const { tokens } = useTheme();
@@ -296,28 +294,27 @@ export function ApprovalPanel({
     [request.choices],
   );
   const resolved = request.resolved !== undefined;
-  const [selectedIndex, setSelectedIndex] = useState(initialSelectedIndex);
+  const defaultSelectedIndex = offered.findIndex((choice) => choice === "reject");
+  const safeDefaultIndex =
+    initialSelectedIndex ??
+    (defaultSelectedIndex >= 0 ? defaultSelectedIndex : 0);
+  const [selectedIndex, setSelectedIndex] = useState(safeDefaultIndex);
   const [confirmation, setConfirmation] = useState(initialConfirmation);
 
-  // Never preselect a destructive approval: always start at the first
-  // non-approve choice when offered ("reject" is last, so default index 0
-  // is "once" only when that is the first offered choice).
-  const safeIndex = Math.min(selectedIndex, Math.max(0, offered.length - 1));
+  // Never preselect a destructive approval: the component default is reject.
+  // An explicit initial index is retained for deterministic tests/viewers.
+  const safeIndex =
+    offered.length === 0
+      ? 0
+      : Math.max(0, Math.min(selectedIndex, offered.length - 1));
 
   const submitChoice = useCallback(
     (choice: ApprovalChoice) => {
-      const typed = confirmationForChoice(
-        choice,
-        confirmation,
-        request.deletionChallenge,
-      );
-      if (request.deletionChallenge !== undefined && typed === undefined) {
-        // Never send a non-matching typed confirmation.
-        return;
-      }
-      onRespond(request.id, choice, typed);
+      const response = approvalResponse(request, choice, confirmation);
+      if (response === null) return;
+      onRespond(response.id, response.choice, response.confirmation);
     },
-    [confirmation, onRespond, request.deletionChallenge, request.id],
+    [confirmation, onRespond, request],
   );
 
   const handleKey = useCallback(
@@ -379,8 +376,13 @@ export function ApprovalPanel({
   // Clear the typed draft when the request changes or resolves.
   useEffect(() => {
     setConfirmation(initialConfirmation);
-    setSelectedIndex(initialSelectedIndex);
-  }, [request.id, initialConfirmation, initialSelectedIndex]);
+    setSelectedIndex(
+      initialSelectedIndex ??
+        (offered.findIndex((choice) => choice === "reject") >= 0
+          ? offered.findIndex((choice) => choice === "reject")
+          : 0),
+    );
+  }, [request.id, initialConfirmation, initialSelectedIndex, offered]);
 
   return (
     <ApprovalPanelView

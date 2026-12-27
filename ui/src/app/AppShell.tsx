@@ -11,6 +11,8 @@ export type AppShellProps = {
   state: AppState;
   /** Error banner region shown above primary content (TASK-022). */
   error?: ReactNode;
+  /** Correlated approval region shown above interaction chrome (TASK-023). */
+  approval?: ReactNode;
   /** Primary content region (TASK-020 conversation or welcome state). */
   conversation?: ReactNode;
   /** Tool activity panel region above the composer (TASK-022). */
@@ -31,6 +33,7 @@ export type AppShellViewProps = AppShellProps & {
 export function AppShellView({
   state,
   error,
+  approval,
   conversation,
   activity,
   loading,
@@ -54,6 +57,11 @@ export function AppShellView({
       {error ? (
         <box id="error-region" flexDirection="column" flexShrink={0} width="100%">
           {error}
+        </box>
+      ) : null}
+      {approval ? (
+        <box id="approval-region" flexDirection="column" flexShrink={0} width="100%">
+          {approval}
         </box>
       ) : null}
       <box
@@ -115,6 +123,7 @@ export function AppShellView({
 export function AppShell({
   state,
   error,
+  approval,
   conversation,
   activity,
   loading,
@@ -128,6 +137,7 @@ export function AppShell({
     <AppShellView
       state={state}
       error={error}
+      approval={approval}
       conversation={conversation}
       activity={activity}
       loading={loading}

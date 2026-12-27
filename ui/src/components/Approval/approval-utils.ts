@@ -108,6 +108,30 @@ export function confirmationForChoice(
     : undefined;
 }
 
+export type ApprovalResponse = {
+  id: string;
+  choice: ApprovalChoice;
+  confirmation?: string;
+};
+
+/** Build the callback payload only after UI challenge validation passes. */
+export function approvalResponse(
+  request: { id: string; deletionChallenge?: DeletionChallenge },
+  choice: ApprovalChoice,
+  confirmation: string,
+): ApprovalResponse | null {
+  if (choice === "reject") {
+    return { id: request.id, choice };
+  }
+  if (request.deletionChallenge !== undefined) {
+    if (!validateDeletionConfirmation(confirmation, request.deletionChallenge)) {
+      return null;
+    }
+    return { id: request.id, choice, confirmation };
+  }
+  return { id: request.id, choice };
+}
+
 /** Offered choices for a request, always including a reject escape hatch. */
 export function offeredChoices(
   choices: readonly ApprovalChoice[],

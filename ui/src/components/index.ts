@@ -7,3 +7,4 @@ export * from "./ToolActivity";
 export * from "./Header";
 export * from "./Messages";
 export * from "./Welcome";
+export * from "./Approval";

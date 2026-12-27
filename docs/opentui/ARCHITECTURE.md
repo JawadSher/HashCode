@@ -348,6 +348,24 @@ unless it also appears under "Current implemented state".
   `ui/scripts/ensure-bun.ps1` provisions the pinned Bun runtime. Headless
   renderer tests can use `@opentui/react/test-utils` (`testRender`).
 
+### Frontend approval surface (TASK-023)
+
+- `ui/src/components/Approval/` implements the transport-independent approval
+  panel and pure choice/key/challenge helpers. It renders request details,
+  bounded preview/diff content, offered choices, typed deletion challenges,
+  keyboard affordances, and resolved status using theme tokens.
+- `ui/src/state.ts` stores pending/resolved approval requests keyed by request
+  ID and `ui/src/app/App.tsx` presents the active request in a dedicated
+  app-shell approval region. The composer is suppressed while an approval is
+  pending. Resolved requests remain visible but cannot be submitted again.
+- The frontend defaults to reject and advertises session approval only when it
+  appears in the backend request choices. File confirmation accepts Python's
+  yes/no words; folder and project confirmation require the exact backend
+  challenge text. Callback payload construction validates typed text before
+  invocation, while Python remains authoritative and re-validates it.
+- Approval callback/transport wiring is not implemented by this task and
+  remains TASK-026. Backend approval policy and decisions remain in Python.
+
 ### Runtime baseline verified by TASK-001
 
 - Local environment: Windows, Node v20.19.6, npm 11.21.3, no `bun` on PATH,

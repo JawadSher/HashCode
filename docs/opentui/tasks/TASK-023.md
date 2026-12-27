@@ -1,7 +1,7 @@
 # TASK-023: Build approval interface with correlated decisions and typed deletion confirmation
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Implement an interactive approval panel for backend approval requests that
@@ -58,32 +58,55 @@ bypass or auto-answer them.
 - Keep component independent of transport; invoke typed callback from app layer.
 
 ## Acceptance Criteria
-- [ ] Approval panel renders all request details and choices and calls the
+- [x] Approval panel renders all request details and choices and calls the
       callback with request ID and exact decision.
-- [ ] Session choice is hidden/disabled when not allowed by request choices or
+- [x] Session choice is hidden/disabled when not allowed by request choices or
       backend capability.
-- [ ] Typed deletion challenges match Python rules exactly for file/folder/
+- [x] Typed deletion challenges match Python rules exactly for file/folder/
       project and cannot be bypassed via blank/partial text.
-- [ ] Keyboard and pending/resolved states are tested; typecheck/tests pass.
+- [x] Keyboard and pending/resolved states are tested; typecheck/tests pass.
 
 ## Testing Requirements
-- [ ] Add component/handler tests for approval choices, keyboard interaction,
+- [x] Add component/handler tests for approval choices, keyboard interaction,
       typed confirmations, pending state, and diff/preview safety.
-- [ ] Run `cd ui; npx tsc --noEmit` and UI tests.
+- [x] Run `cd ui; npx tsc --noEmit` and UI tests.
 
 ## Implementation Notes
-Not started.
+Implemented the approval panel and pure approval handlers on top of the
+existing TASK-017 approval state model. The panel renders prompt and request
+details, bounded preview/diff text, offered choices, typed deletion challenges,
+and resolved status. The default choice is reject; session is included only
+when advertised by the backend request; callback payloads are built only after
+the typed challenge passes. The app presents the pending request in an approval
+region and suppresses the composer until it resolves, while resolved requests
+remain visible in a non-active state.
 
 ## Files Changed
-None yet.
+- `ui/src/components/Approval/ApprovalPanel.tsx`
+- `ui/src/components/Approval/approval-utils.ts`
+- `ui/src/components/Approval/Approval.test.tsx`
+- `ui/src/components/Approval/index.ts`
+- `ui/src/components/index.ts`
+- `ui/src/app/App.tsx`
+- `ui/src/app/AppShell.tsx`
+- `ui/src/state.ts`
+- `ui/src/state.test.ts`
+- `docs/opentui/tasks/TASK-023.md`
+- `docs/opentui/TASK_BOARD.md`
+- `docs/opentui/CURRENT_TASK.md`
+- `docs/opentui/PROGRESS_LOG.md`
+- `docs/opentui/ARCHITECTURE.md`
 
 ## Test Results
-Not run yet.
+- `cd ui; npm run typecheck` — PASS
+- `cd ui; npm test` — PASS, 14 test files and 125 tests
+- Existing Bun smokes (`smoke`, `smoke:shell`, `smoke:composer`,
+  `smoke:conversation`, `smoke:status`) — PASS
 
 ## Remaining Issues
-Pending implementation.
+None for TASK-023. Transport wiring remains TASK-026.
 
 ## Completion
-- Status: TODO
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-27
 - Commit: none

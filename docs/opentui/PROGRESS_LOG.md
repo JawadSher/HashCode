@@ -3,6 +3,37 @@
 Chronological record of completed tasks. Do not record a commit unless one was
 actually created and verified.
 
+## TASK-023 — Build approval interface with correlated decisions and typed deletion confirmation
+
+- **Status:** DONE
+- **Completion date:** 2026-12-27
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Added an approval region to the OpenTUI app shell and integrated
+  pending/resolved approval requests with the existing state model. Added
+  approval panel rendering for prompt/details/target/reason/bounded
+  preview/diff/risk/choices plus typed deletion challenges. The default choice
+  is reject; session approval is shown only when advertised; deletion callbacks
+  are emitted only after exact UI challenge validation; Python remains
+  authoritative. Added pure keyboard/key, challenge, callback payload,
+  component-view, and state correlation tests.
+- **Files changed/created:**
+  - `ui/src/components/Approval/ApprovalPanel.tsx`,
+    `approval-utils.ts`, `Approval.test.tsx`, `index.ts`
+  - `ui/src/components/index.ts`
+  - `ui/src/app/App.tsx`, `ui/src/app/AppShell.tsx`
+  - `ui/src/state.ts`, `ui/src/state.test.ts`
+  - TASK-023 and task-management records
+- **Tests executed:**
+  - `cd ui; npm run typecheck` -> PASS
+  - `cd ui; npm test` -> PASS — 14 test files, 125 tests
+  - Existing Bun smokes (`smoke`, `smoke:shell`, `smoke:composer`,
+    `smoke:conversation`, `smoke:status`) -> PASS
+- **Known limitations:** This task is transport-independent; injected callback
+  transport wiring remains TASK-026. No default CLI switch or backend
+  integration is included.
+- **Next available task:** TASK-024 — Build session and slash-command UI surfaces
+  (gated and requires explicit authorization).
+
 ## Session start — 2026-12-24
 
 - Read `UI_UPGRADE.md` and `docs/opentui-migration-assessment.md`.

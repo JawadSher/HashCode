@@ -415,7 +415,6 @@ export function applyEvent(
           id: event.id,
           prompt: event.prompt,
           choices: [...event.choices],
-          status: undefined,
           ...(event.stage !== undefined ? { stage: event.stage } : {}),
           ...(event.tool !== undefined ? { tool: event.tool } : {}),
           ...(event.target !== undefined ? { target: event.target } : {}),
