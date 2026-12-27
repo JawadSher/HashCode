@@ -80,18 +80,42 @@ runtime/packaging strategy before switching the default CLI.
 - [ ] Record any verification that could not be executed in this environment.
 
 ## Implementation Notes
-Implemented a pinned per-user Bun provisioning/verification launcher and staged
-frontend source into the Python wheel. Added `hashcode-opentui` as a non-default
-entrypoint and documented cache/architecture behavior. The wheel build and
-packaging tests pass, as do packaging/installer tests and the full Python suite.
+Implemented bounded urllib streaming with explicit connect/read timeouts,
+overall deadline, progress/byte counts, content-length validation, limited
+exponential retries, redirect and proxy support, partial cleanup, SHA256
+verification, and atomic promotion. Bun extracts to staging and must report
+version 1.5.0 before the existing versioned runtime directory is replaced;
+promotion rolls back if replacement fails. Existing architecture detection,
+per-user cache, and x64/ARM64 hashes are preserved.
 
-Actual GitHub-release download could not be completed in this session:
-urllib and PowerShell asset-download probes both remained blocked/hanging.
-The launcher now has bounded download timeout/error reporting. Packaged
-frontend cache preparation, locked dependency installation, and renderer smoke
-were verified using the already-provisioned pinned local Bun 1.5.0 runtime.
-End-user download/bootstrap and `hashcode-opentui` from a clean installed
-environment remain unverified.
+Cache policy: the wheel owns its packaged assets; the separate per-user
+OpenTUI cache stages frontend files and is refreshed at launch. Frozen Bun
+installation reconciles `node_modules` with the packaged lockfile. Uninstall
+leaves the cache in place to avoid removing unrelated per-user data. API keys
+and user configuration remain in their separate config directory.
+
+The committed npm `package-lock.json` works with Bun 1.5.0 and
+`bun install --frozen-lockfile`: a clean temporary install completed with 63
+packages. No dependency versions changed and no `bun.lock` migration was made.
+A repeated clean-install probe was not completed because Bun reported an
+EPERM accessing its temporary directory.
+
+Network diagnosis: DNS resolution succeeded for `github.com` and
+`release-assets.githubusercontent.com`; all proxy environment variables were
+unset. `curl.exe -I -L --connect-timeout 10 --max-time 25 -w ...` failed with
+curl error 7 after 0.915515s, HTTP 000, before an HTTP response. This
+environment did not reach GitHub's 302 redirect, final release-assets host, or
+TLS. Python/curl behavior after redirect therefore remains unknown. Local HTTP
+integration tests exercise successful streaming, redirects, HTTP failures,
+timeouts, incomplete length, retry, cleanup, and atomic promotion.
+
+The wheel was built and installed with `pip install --no-deps` into a fresh
+venv outside the checkout. Installed metadata exposes `hashcode-opentui`, and
+the launcher discovers `package.json`, `package-lock.json`, and `src/main.tsx`
+under site-packages. The frontend/backend did not launch from this install:
+the environment lacked `prompt_toolkit`; installing it failed at
+`pypi.org:443` with TCP access denied (WinError 10013). This is not a successful
+clean dependency install or installed-wheel launch.
 
 ## Files Changed
 Not yet complete; in-scope implementation currently includes:
@@ -100,28 +124,38 @@ Not yet complete; in-scope implementation currently includes:
 - `src/coding_agent/opentui_ui/*`
 - `tests/test_opentui_packaging.py`
 - `docs/opentui/README.md`
+- `docs/opentui/CURRENT_TASK.md`, `TASK_BOARD.md`, `ARCHITECTURE.md`,
+  `PROGRESS_LOG.md`, and this task record
 
 ## Test Results
-- `uv build` — PASS
-- Wheel asset inspection — PASS
-- `uv run python -m unittest tests.test_opentui_packaging -v` — PASS, 4 tests
-- Packaging/installer/distribution/opentui suites — PASS, 70 tests
-- Full Python suite — PASS, exit 0 (long-running; final output exceeded tool
-  limit)
-- GitHub Bun asset download: BLOCKED/HUNG in urllib and PowerShell probes.
-- Prepared packaged frontend cache with existing pinned Bun 1.5.0: PASS.
-- Locked dependency install in prepared cache: PASS, 63 packages.
-- Packaged cache renderer smoke: PASS.
+The original result bullets below this section were superseded by this follow-up; see the latest verification addendum in Implementation Notes and the precise outcome recorded here:
+
+- uv run --no-sync python -m unittest tests.test_opentui_packaging -v - PASS, 14 tests including local HTTP integration coverage and subprocess cache-lock serialization.
+- uv build --wheel - PASS; wheel metadata and frontend asset discovery checked in a fresh venv outside the checkout.
+- Full Python suite: 699 tests, 1 error, 2 skipped. Isolated uv tool setup could not fetch pypi.org/simple/langgraph/ (TCP connect denied, WinError 10013).
+- Bun 1.5.0 install --frozen-lockfile in a clean temporary frontend directory - PASS, 63 packages; npm package-lock retained. A repeated probe hit Bun temporary-directory EPERM.
+- GitHub Bun asset probe: blocked before HTTP with curl error 7, HTTP 000, 0.915515 seconds. DNS succeeded; no redirect, TLS, or final host reached.
+- Installed backend process: blocked because fresh venv dependencies were omitted; prompt_toolkit was missing and network prevented installing it. No protocol stdout/stderr success claim is made.
+- Windows ARM64 renderer execution: not tested; remains unverified.
 
 ## Remaining Issues
-1. Verify checksumed Bun download/bootstrap from GitHub in an environment with
-   working outbound release-assets access.
-2. Verify `hashcode-opentui` from an installed wheel outside the source
-   checkout on Windows x64.
-3. Update/uninstall cache ownership behavior should be decided and tested.
-4. ARM64 remains unverified; do not claim support.
-
+1. Re-run the pinned Bun release download with working HTTPS egress and confirm x64 SHA256 plus bun.exe --version.
+2. Install wheel dependencies in a fresh Windows x64 environment and verify frontend/backend launch, JSONL-only stdout, stderr diagnostics, clean exit, and no orphan processes.
+3. Repeat clean-cache frozen dependency installation twice and record resolved versions.
+4. Windows ARM64 remains unverified; do not claim renderer support.
 ## Completion
 - Status: BLOCKED
 - Completed date:
 - Commit: none
+
+## Latest verification addendum (2026-12-27)
+The earlier result bullets were superseded by the audit follow-up below. The bounded downloader and local HTTP test suite now pass 14 tests, including cross-process cache-lock serialization. The wheel builds and installs in a fresh venv outside the checkout; installed metadata exposes hashcode-opentui and package.json, package-lock.json, and src/main.tsx resolve from site-packages.
+
+Bun 1.5.0 with install --frozen-lockfile completed a clean temporary frontend install (63 packages) using the committed npm lockfile. A repeat probe hit Bun temporary-directory EPERM. No bun.lock migration or dependency upgrade was made.
+
+Full Python suite: 699 tests, 1 error, 2 skipped. The error was the isolated uv tool install setup, which could not connect to pypi.org/simple/langgraph/ (WinError 10013). The installed backend could not be verified because the fresh venv omitted dependencies and prompt_toolkit could not be fetched (same denied TCP connect).
+
+GitHub download diagnosis: DNS resolved github.com and release-assets.githubusercontent.com; proxy environment variables were unset. curl.exe failed TCP connect to github.com:443 with curl error 7, HTTP 000, after 0.915515 seconds. The request never reached HTTP, redirect, TLS, or the final release-assets host. Bun checksumed download and installed frontend/backend launch remain blocked. Windows ARM64 remains unverified.
+
+## Audit follow-up (2026-12-27)
+Review of the handoff diff found a concurrent provisioning race around the shared versioned runtime directory. Added a cross-process lock with bounded wait around cached Bun validation/download/replacement, and existing cached Bun is now accepted only when the version command exits successfully and reports 1.5.0. Added a subprocess lock serialization test. Latest targeted suite: 14 packaging/downloader tests pass. Frontend typecheck: `bun run typecheck` passes. No lockfile migration or dependency change.

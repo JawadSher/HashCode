@@ -416,12 +416,25 @@ unless it also appears under "Current implemented state".
   a per-user cache, checksum verifies downloads, copies frontend assets into
   the cache, runs locked dependency installation, and launches `bun run start`.
 - Default `hashcode` behavior remains unchanged.
-- This task is BLOCKED for completion because live Windows provision/download,
-  and installed-wheel launch verification could not complete in this
-  environment. GitHub release-asset download probes from both urllib and
-  PowerShell hung/failed. Packaged frontend cache preparation, locked dependency
-  install, and renderer smoke pass using the existing pinned Bun 1.5.0 runtime.
-  Windows ARM64 remains unverified; no support claim is made.
+- Downloads use bounded urllib streaming with connect/read timeouts, an overall
+  deadline, progress and byte counts, content-length/SHA256 validation, limited
+  retries, partial cleanup, and atomic promotion. A verified Bun is staged and
+  version-checked before replacing the prior runtime. A cross-process cache
+  lock serializes runtime verification and replacement across launches.
+- The per-user cache is separate from user configuration. Frontend source is
+  refreshed on launch, frozen Bun install reconciles dependencies, and
+  uninstall leaves the cache in place.
+- Bun 1.5.0 consumed the committed npm `package-lock.json` with
+  `--frozen-lockfile` in a clean temporary directory (63 packages). No lockfile
+  migration or dependency changes were needed.
+- The task remains BLOCKED for a live Windows download and installed-wheel
+  frontend launch. DNS resolves GitHub and the release-assets hostname, but
+  curl fails at TCP connect to github.com:443 (curl 7, HTTP 000, ~0.9s); no
+  HTTP response, redirect, or TLS handshake occurs. An installed wheel was
+  inspected outside the checkout and exposes its entrypoint/assets, but the
+  frontend did not launch because the fresh environment lacked
+  `prompt_toolkit` and PyPI TCP access is denied. Windows ARM64 is unverified;
+  no support claim is made.
 
 - Local environment: Windows, Node v20.19.6, npm 11.21.3, no `bun` on PATH,
   uv 0.13.7, Python 3.14.6.

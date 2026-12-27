@@ -96,3 +96,18 @@ Bun 1.5.0 plus locked npm dependencies in the per-user OpenTUI cache. Set
 x64 is the supported/verified target for this task. Windows ARM64 provisioning
 metadata exists, but renderer execution is not claimed until genuine Windows
 ARM64 verification (TASK-031) passes.
+
+The runtime and frontend cache is owned by HashCode and separate from the
+Python tool installation. Updating `hashcode-cli` refreshes staged frontend
+files on the next OpenTUI launch; frozen Bun dependency installation reconciles
+`node_modules` against the packaged lockfile. Uninstall leaves this cache in
+place so it does not remove unrelated per-user data. Users may remove the exact
+`opentui` cache directory after uninstall. User configuration under
+`%APPDATA%\hashcode` is separate and is never part of this cache policy.
+
+The committed `package-lock.json` works with Bun 1.5.0 and
+`bun install --frozen-lockfile`; a clean temporary install reported 63
+packages. No `bun.lock` migration was made because the npm lockfile works with
+the pinned runtime and dependencies were unchanged. Actual GitHub Bun asset
+download and installed-wheel frontend launch remain blocked by denied outbound
+TCP connections; see TASK-028 for command evidence and remaining checks.

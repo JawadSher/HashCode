@@ -69,8 +69,10 @@ twice under pinned Bun. Frontend typecheck and 18 Vitest files (138 tests)
 pass; renderer suite passes twice. TASK-027 is complete.
 
 TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
-is next and must not start until the user explicitly authorizes it. Per the
-requested "27, & 28 one by one", this session stops after TASK-027.
+is active and remains BLOCKED on environment-dependent installed launch checks.
+The bounded downloader and local HTTP integration tests are implemented; see
+`tasks/TASK-028.md` for exact network evidence and remaining steps. Do not start
+TASK-029, TASK-030, or TASK-031.
 
 ## Completed recently
 
@@ -94,7 +96,7 @@ requested "27, & 28 one by one", this session stops after TASK-027.
 ## Next available task
 
 TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
-is BLOCKED pending an installed-launch/provisioning probe. Implementation and
-packaging tests are present, but actual Bun download/dependency install and
-installed wheel launch could not be verified within repeated environment
-timeouts. Windows ARM64 remains unverified.
+is BLOCKED pending successful GitHub Bun provisioning and a full installed
+wheel frontend launch. DNS resolves, but TCP connect to github.com:443 is
+denied before HTTP/redirect/TLS; the full Python suite also had one PyPI
+network-dependent install failure. Windows ARM64 remains unverified.

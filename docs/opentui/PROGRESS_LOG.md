@@ -772,3 +772,15 @@ actually created and verified.
 - **Architecture decisions:** Python owns LangGraph, LLM, tools, permissions/approvals, sessions/checkpoints/event audit;
   OpenTUI owns presentation/input/layout/scroll/theme only; reuse ``CommandService`` preserving /help /mode /status /theme /activity /undo /clear /exit semantics; keep default ``hashcode`` CLI unchanged; stdout protocol-only (no Rich/prompt_toolkit output); diagnostics only stderr; ``events.jsonl`` independent; test-only deterministic LLM/graph injection seam without fake production behavior.
 
+
+## TASK-028 follow-up — bounded Bun downloader and installed-wheel probe (2026-12-27)
+
+- **Status:** BLOCKED; TASK-029/TASK-030/TASK-031 not started.
+- **Implemented:** Bounded standard-library streaming download with connect/read timeout, overall deadline, progress/byte diagnostics, content-length and SHA256 checks, limited exponential retry, redirects, proxy environment use, cleanup, and atomic promotion. Bun is staged/version-checked before replacing the cached runtime. Documented cache ownership and uninstall policy; default hashcode entrypoint is unchanged.
+- **Runtime/lockfile:** Local pinned Bun executables report 1.5.0. A clean temporary frontend install using the committed package-lock.json and --frozen-lockfile completed with 63 packages. No dependencies or lockfile were changed. A second probe hit Bun temporary-directory EPERM.
+- **Tests:** uv run --no-sync python -m unittest tests.test_opentui_packaging -v -> 13 PASS, including local HTTP server cases. uv build --wheel -> PASS. Full suite -> 699 tests, 1 error, 2 skipped; isolated uv tool setup failed fetching PyPI langgraph due TCP access denied (WinError 10013).
+- **Network evidence:** DNS resolved GitHub and release-assets hostnames; proxy variables were unset. curl failed TCP connect to github.com:443, error 7, HTTP 000, 0.915515 seconds. No HTTP redirect, TLS, or final host was reached.
+- **Installed wheel:** Installed into fresh venv outside checkout with dependencies omitted; entrypoint metadata and packaged asset discovery passed. Backend/frontend launch was blocked by missing prompt_toolkit and denied PyPI access. No clean installed launch claim.
+- **Remaining:** Run checksumed Bun download and complete installed wheel frontend/backend protocol lifecycle with working HTTPS egress and full dependencies. Windows ARM64 renderer remains unverified.
+
+- **Audit correction:** Found and fixed concurrent Bun cache provisioning race with a bounded cross-process lock. Existing Bun version check now also requires exit code 0. Added subprocess serialization coverage. Latest `tests.test_opentui_packaging` result: 14 tests PASS; `cd ui; bun run typecheck` PASS.
