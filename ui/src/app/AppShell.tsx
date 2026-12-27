@@ -55,6 +55,7 @@ export function AppShellView({
       paddingLeft={layout.horizontalPadding}
       paddingRight={layout.horizontalPadding}
       overflow="hidden"
+      minHeight={layout.shellRegionsMinHeight}
     >
       <HeaderView state={state} tokens={tokens} layout={layout} />
       {error ? (
@@ -78,6 +79,7 @@ export function AppShellView({
         flexGrow={1}
         flexShrink={1}
         overflow="hidden"
+        minHeight={0}
       >
         {conversation ?? (
           <WelcomeView state={state} tokens={tokens} layout={layout} />

@@ -38,6 +38,25 @@ function messageKeys(children: ReactNode): string[] {
 }
 
 describe("ConversationView", () => {
+  it("renders sticky bottom scroll configuration and follow affordance", () => {
+    const state = applyEvent(initialState, 0, {
+      type: "user_message",
+      id: "u1",
+      text: "hello",
+    });
+    const tree = (
+      <ConversationView
+        state={state}
+        tokens={tokens}
+        layout={wideLayout}
+        following={false}
+      />
+    );
+    const scroll = findById(tree, CONVERSATION_SCROLL_ID);
+    expect(scroll?.props.stickyScroll).toBe(true);
+    expect(scroll?.props.stickyStart).toBe("bottom");
+    expect(collectText(tree)).toContain("press End to follow");
+  });
   it("renders the welcome empty state when there are no messages", () => {
     const state: AppState = {
       ...initialState,

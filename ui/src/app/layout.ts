@@ -23,6 +23,7 @@ export type ResponsiveLayout = {
   showHeaderSession: boolean;
   showWelcomeContext: boolean;
   showWelcomeHints: boolean;
+  shellRegionsMinHeight: number;
 };
 
 function normalizeDimension(value: number): number {
@@ -52,5 +53,6 @@ export function resolveResponsiveLayout(
     showHeaderSession: !compact && safeWidth >= SESSION_MIN_WIDTH,
     showWelcomeContext: !short && safeWidth >= WELCOME_CONTEXT_MIN_WIDTH,
     showWelcomeHints: !compact,
+    shellRegionsMinHeight: compact ? 4 : 6,
   };
 }

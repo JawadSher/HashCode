@@ -1,7 +1,7 @@
 # TASK-025: Harden scrolling, resizing, and narrow-terminal behavior
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Make conversation scrolling, auto-stick behavior, terminal resizing, and
@@ -51,32 +51,44 @@ composer growth can otherwise cause overflow, lost controls, or scroll jumps.
 - Do not hide critical status/error/approval actions in compact mode.
 
 ## Acceptance Criteria
-- [ ] Auto-stick works during streaming and stops when user scrolls up; scrolling
+- [x] Auto-stick works during streaming and stops when user scrolls up; scrolling
       back to bottom resumes it.
-- [ ] Layout remains usable with no overflow/clipped controls at representative
+- [x] Layout remains usable with no overflow/clipped controls at representative
       narrow/short and large dimensions.
-- [ ] Resize during streaming/approval reflows cleanly.
-- [ ] Tests cover scroll stick/unstick, resize, and narrow layouts; typecheck
+- [x] Resize during streaming/approval reflows cleanly.
+- [x] Tests cover scroll stick/unstick, resize, and narrow layouts; typecheck
       and UI tests pass.
 
 ## Testing Requirements
-- [ ] Add resize/scroll tests with OpenTUI test utilities or deterministic view
+- [x] Add resize/scroll tests with OpenTUI test utilities or deterministic view
       model tests where supported.
-- [ ] Run `cd ui; npx tsc --noEmit` and UI tests.
+- [x] Run `cd ui; npx tsc --noEmit` and UI tests.
 
 ## Implementation Notes
-Not started.
+Added native sticky-bottom conversation scrolling, follow-state affordance,
+PageUp/PageDown/Home/End conversation controls, and resize-aware follow
+restoration. Added a pure scroll state model and layout/representative terminal
+size tests. Compact approval diff rendering is bounded and the shell reserves
+minimum fixed-region height at narrow/short sizes.
 
 ## Files Changed
-None yet.
+- `ui/src/hooks/useScroll.ts`, `useScroll.test.ts`
+- `ui/src/components/Conversation/Conversation.tsx`,
+  `conversation.test.tsx`
+- `ui/src/app/layout.ts`, `app-shell.test.ts`
+- `ui/src/app/App.tsx`, `AppShell.tsx`
+- `ui/src/components/Approval/ApprovalPanel.tsx`
+- task-management records
 
 ## Test Results
-Not run yet.
+- `cd ui; npm run typecheck` — PASS
+- `cd ui; npm test` — PASS, 17 test files and 137 tests
+- Existing Bun smokes — PASS
 
 ## Remaining Issues
-Pending implementation.
+No TASK-025 implementation issues identified. Transport/backend wiring remains TASK-026.
 
 ## Completion
-- Status: TODO
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-27
 - Commit: none

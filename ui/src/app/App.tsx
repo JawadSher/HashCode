@@ -126,7 +126,16 @@ export function App({
             <CommandFeedback results={state.commandResults} />
           ) : undefined
         }
-        conversation={<Conversation state={state} />}
+        conversation={
+          <Conversation
+            state={state}
+            active={
+              pendingApproval === null &&
+              !commandPaletteOpen &&
+              !sessionManagerOpen
+            }
+          />
+        }
         activity={
           state.toolActivities.length > 0 ? (
             <ToolActivityPanel state={state} />

@@ -52,7 +52,12 @@ palette/discovery/feedback and session management surfaces, state handling,
 and tests are complete. Frontend typecheck and Vitest pass (16 files, 132
 tests); existing OpenTUI smokes pass.
 
-No task is currently active. TASK-025 is next and must not start without
+TASK-025 (Harden scrolling, resizing, and narrow-terminal behavior) is DONE.
+Conversation sticky scrolling/follow controls, resize-aware shell/layout
+hardening, compact approval bounds, and tests are complete. Frontend typecheck
+and Vitest pass (17 files, 137 tests); existing OpenTUI smokes pass.
+
+No task is currently active. TASK-026 is next and must not start without
 explicit authorization.
 
 ## Completed recently
@@ -71,8 +76,9 @@ explicit authorization.
 - TASK-022: Build tool activity, status bar, loading, and error components - DONE
 - TASK-023: Build approval interface with correlated decisions and typed deletion confirmation - DONE
 - TASK-024: Build session and slash-command UI surfaces - DONE
+- TASK-025: Harden scrolling, resizing, and narrow-terminal behavior - DONE
 
 ## Next available task
 
-TASK-025 (Harden scrolling, resizing, and narrow-terminal behavior) is the next
-eligible task and requires explicit authorization.
+TASK-026 (Wire frontend application to backend transport and remove static shell
+data) is the next eligible task and requires explicit authorization.

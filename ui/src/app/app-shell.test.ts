@@ -78,6 +78,26 @@ function findById(node: ReactNode, id: string): InspectableElement | undefined {
 }
 
 describe("resolveResponsiveLayout", () => {
+  it("keeps representative narrow, short, and wide terminal layouts usable", () => {
+    for (const [width, height] of [[40, 12], [56, 18], [80, 24], [120, 40]]) {
+      const layout = resolveResponsiveLayout(width, height);
+      expect(layout.width).toBe(width);
+      expect(layout.height).toBe(height);
+      expect(layout.shellRegionsMinHeight).toBeGreaterThanOrEqual(4);
+    }
+    expect(resolveResponsiveLayout(40, 12)).toMatchObject({
+      narrow: true,
+      short: true,
+      compact: true,
+      horizontalPadding: 1,
+    });
+    expect(resolveResponsiveLayout(120, 40)).toMatchObject({
+      narrow: false,
+      short: false,
+      compact: false,
+    });
+  });
+
   it("uses the documented 56x18 compact baseline", () => {
     expect(resolveResponsiveLayout(56, 18)).toMatchObject({
       width: 56,

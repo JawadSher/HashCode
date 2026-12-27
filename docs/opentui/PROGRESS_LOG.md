@@ -21,6 +21,23 @@ actually created and verified.
 - **Known limitations:** Transport/client wiring remains TASK-026.
 - **Next available task:** TASK-025 — Harden scrolling, resizing, and narrow-terminal behavior.
 
+## TASK-025 — Harden scrolling, resizing, and narrow-terminal behavior
+
+- **Status:** DONE
+- **Completion date:** 2026-12-27
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Added sticky-bottom native conversation scrolling,
+  scroll-follow state/affordance, PageUp/PageDown/Home/End controls, resize-aware
+  follow restoration, pure scroll-state helpers, representative 40x12/56x18/
+  80x24/120x40 layout tests, compact approval diff bounds, and shell minimum
+  fixed-region sizing.
+- **Tests executed:**
+  - `cd ui; npm run typecheck` -> PASS
+  - `cd ui; npm test` -> PASS — 17 test files, 137 tests
+  - Existing Bun renderer/shell/composer/conversation/status smokes -> PASS
+- **Next available task:** TASK-026 — Wire frontend application to backend
+  transport and remove static shell data.
+
 ## TASK-023 — Build approval interface with correlated decisions and typed deletion confirmation
 
 - **Status:** DONE

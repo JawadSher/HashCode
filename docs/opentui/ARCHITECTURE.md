@@ -379,6 +379,19 @@ unless it also appears under "Current implemented state".
   Python session and command services remain authoritative; transport wiring
   remains TASK-026.
 
+### Frontend scroll and resize hardening (TASK-025)
+
+- Conversation uses native sticky-bottom scrolling and an explicit
+  follow-state affordance. PageUp/PageDown/Home/End controls update follow state
+  and return to bottom when requested; keyboard handling is inactive for
+  approval/palette/session modal states.
+- A pure scroll-position model covers bottom detection and stick/unstick
+  transitions. Conversation follow is restored after streaming/layout changes
+  only when it was already following.
+- Responsive shell/layout helpers cover representative narrow, short, and wide
+  terminals. Compact approvals bound diff text and hide the preview, while fixed
+  shell regions reserve minimum height and the content region remains bounded.
+
 ### Runtime baseline verified by TASK-001
 
 - Local environment: Windows, Node v20.19.6, npm 11.21.3, no `bun` on PATH,

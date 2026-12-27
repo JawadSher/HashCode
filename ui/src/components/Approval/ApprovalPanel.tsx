@@ -106,8 +106,13 @@ export function ApprovalPanelView({
   const submitDisabled = resolved || (deletion && !confirmationValid);
   const hint = deletionChallengeHint(challenge);
 
-  const diffLines = boundedLines(request.diff, MAX_DIFF_LINES);
-  const previewLines = boundedLines(request.preview, MAX_PREVIEW_LINES);
+  const diffLines = boundedLines(
+    request.diff,
+    layout.compact ? 12 : MAX_DIFF_LINES,
+  );
+  const previewLines = layout.compact
+    ? []
+    : boundedLines(request.preview, MAX_PREVIEW_LINES);
   const stage = request.stage === undefined ? null : truncateDisplayText(request.stage, 40);
   const tool = request.tool === undefined ? null : truncateDisplayText(request.tool, 40);
   const target = request.target === undefined ? null : truncateDisplayText(request.target, 120);
