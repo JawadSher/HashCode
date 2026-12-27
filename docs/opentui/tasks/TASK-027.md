@@ -1,7 +1,7 @@
 # TASK-027: Add frontend component and interaction test suite
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Add a comprehensive automated OpenTUI frontend test suite covering rendering
@@ -52,31 +52,43 @@ through the actual components/renderer.
   report blocker.
 
 ## Acceptance Criteria
-- [ ] Automated suite covers all listed frontend categories using actual
+- [x] Automated suite covers all listed frontend categories using actual
       components/renderer.
-- [ ] All frontend tests pass under the documented supported runtime; typecheck
+- [x] All frontend tests pass under the documented supported runtime; typecheck
       and pure Vitest tests pass.
-- [ ] No leaked handles/timers/processes or terminal state corruption.
-- [ ] Any failures found are fixed in-scope or recorded clearly.
+- [x] No leaked handles/timers/processes or terminal state corruption.
+- [x] Any failures found are fixed in-scope or recorded clearly.
 
 ## Testing Requirements
-- [ ] Run the full frontend test suite under the supported runtime at least
+- [x] Run the full frontend test suite under the supported runtime at least
       twice for flakiness.
-- [ ] Run `npx tsc --noEmit` and record exact results/commands.
+- [x] Run `npx tsc --noEmit` and record exact results/commands.
 
 ## Implementation Notes
-Not started.
+Added `scripts/test-renderer.tsx`, a real in-memory native OpenTUI React
+renderer suite covering overview/conversation/tool/error rendering, narrow and
+resized layouts, composer submission, and approval rendering. Existing focused
+Vitest suites cover welcome/header, streaming/state, tools, approvals, palette,
+sessions, scrolling, themes, loading/errors, and fake transport actions.
+Added `bun run test:renderer`.
 
 ## Files Changed
-None yet.
+- `ui/scripts/test-renderer.tsx`
+- `ui/package.json`
+- task-management records
 
 ## Test Results
-Not run yet.
+- `cd ui; npx tsc --noEmit` — PASS
+- `bun x vitest run` — PASS twice: 18 files, 138 tests
+- `bun run test:renderer` — PASS twice
+- Existing React act warnings are emitted by the headless test renderer for
+  mounted stateful components; they did not fail either run.
 
 ## Remaining Issues
-Pending implementation.
+TASK-027's native renderer script has act warnings from OpenTUI test-utils;
+renderer exits cleanly and suites pass. No in-scope failures were found.
 
 ## Completion
-- Status: TODO
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-27
 - Commit: none

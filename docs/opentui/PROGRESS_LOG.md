@@ -55,6 +55,20 @@ actually created and verified.
 - **Known limitations:** Runtime packaging/installer launch location remains TASK-028.
 - **Next available task:** TASK-027.
 
+## TASK-027 — Add frontend component and interaction test suite
+
+- **Status:** DONE
+- **Completion date:** 2026-12-27
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Added `ui/scripts/test-renderer.tsx`, a real native
+  in-memory OpenTUI React renderer suite for overview/conversation/tool/error,
+  narrow/resize, composer, and approval rendering. Added `bun run test:renderer`.
+  Existing focused Vitest suites cover the remaining frontend categories.
+- **Tests executed:** `cd ui; npx tsc --noEmit` PASS; `bun x vitest run` PASS
+  twice (18 files, 138 tests); `bun run test:renderer` PASS twice. OpenTUI
+  test-utils emitted React act warnings, but both runs completed cleanly.
+- **Next available task:** TASK-028; not started.
+
 ## TASK-023 — Build approval interface with correlated decisions and typed deletion confirmation
 
 - **Status:** DONE

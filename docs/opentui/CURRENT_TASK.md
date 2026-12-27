@@ -63,8 +63,14 @@ state/controller actions and error/connection handling are implemented, and
 targeted fake-transport tests pass. Frontend typecheck and Vitest pass (18
 files, 138 tests); backend bridge tests pass (53).
 
-No task is currently active. TASK-027 is next and must not start without
-explicit authorization.
+TASK-027 (Add frontend component and interaction test suite) is now
+DONE. Added a native OpenTUI renderer suite and verified the full Vitest suite
+twice under pinned Bun. Frontend typecheck and 18 Vitest files (138 tests)
+pass; renderer suite passes twice. TASK-027 is complete.
+
+TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
+is next and must not start until the user explicitly authorizes it. Per the
+requested "27, & 28 one by one", this session stops after TASK-027.
 
 ## Completed recently
 
@@ -87,5 +93,5 @@ explicit authorization.
 
 ## Next available task
 
-TASK-027 (Add frontend component and interaction test suite) is the next
-eligible task and requires explicit authorization.
+TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
+is the next eligible task and requires explicit authorization.
