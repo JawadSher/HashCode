@@ -379,6 +379,20 @@ unless it also appears under "Current implemented state".
   Python session and command services remain authoritative; transport wiring
   remains TASK-026.
 
+### Frontend/backend application wiring (TASK-026)
+
+- `ui/src/hooks/useBackend.ts` owns transport-controller integration: startup,
+  backend state synchronization, connection/error/diagnostic handling,
+  session-manager loading state, and injected send/cancel/approval/command/
+  session/shutdown actions.
+- `ui/src/main.tsx` creates the configured `TransportClient`, mounts the
+  production `Root`, and passes backend state/actions into `App`. The default
+  Python CLI remains unchanged; the backend module is launched only through
+  configurable frontend transport options.
+- Transport cleanup is owned by hook unmount cleanup and child-process stop;
+  Ctrl+C is routed through cancel in the application rather than terminal
+  renderer auto-exit.
+
 ### Frontend scroll and resize hardening (TASK-025)
 
 - Conversation uses native sticky-bottom scrolling and an explicit

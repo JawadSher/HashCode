@@ -1,7 +1,7 @@
 # TASK-026: Wire frontend application to backend transport and remove static shell data
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Connect the complete OpenTUI React application to the Python backend through the
@@ -62,33 +62,43 @@ legacy CLI behavior and keeping backend stdout private.
 - Do not change default `hashcode` CLI launch.
 
 ## Acceptance Criteria
-- [ ] App starts backend client, renders real hello/session/theme state, sends
+- [x] App starts backend client, renders real hello/session/theme state, sends
       user messages, streams assistant text, displays tool activity and
       approvals, and sends correlated approval/cancel/command responses.
-- [ ] Connection errors, malformed backend output, backend exit, and shutdown
+- [x] Connection errors, malformed backend output, backend exit, and shutdown
       are surfaced/handled cleanly without leaked child processes.
-- [ ] No static conversation/mock backend data remains in production frontend.
-- [ ] Wiring tests with fake transport pass; typecheck and Vitest pass; no
+- [x] No static conversation/mock backend data remains in production frontend.
+- [x] Wiring tests with fake transport pass; typecheck and Vitest pass; no
       legacy Python tests regress.
 
 ## Testing Requirements
-- [ ] Add integration tests for app controller/hook with fake transport covering
+- [x] Add integration tests for app controller/hook with fake transport covering
       startup, send, stream, tool, approval, command, cancel, shutdown, errors.
-- [ ] Run `cd ui; npx tsc --noEmit`, UI tests, and relevant backend tests.
+- [x] Run `cd ui; npx tsc --noEmit`, UI tests, and relevant backend tests.
 
 ## Implementation Notes
-Not started.
+Added `useBackend` transport controller and wired the production `main.tsx`
+root to `TransportClient`. The app now receives transport-backed state,
+command/approval/session/cancel callbacks, handshake and connection/error
+handling, and Ctrl+C cancel behavior. Production no longer renders mock
+conversation data. Child cleanup is owned by transport hook cleanup.
 
 ## Files Changed
-None yet.
+- `ui/src/hooks/useBackend.ts`, `useBackend.test.ts`
+- `ui/src/main.tsx`
+- `ui/src/app/App.tsx`
+- task-management records
 
 ## Test Results
-Not run yet.
+- `cd ui; npm run typecheck` — PASS
+- `cd ui; npm test` — PASS, 18 test files and 138 tests
+- `uv run python -m unittest tests.test_backend_bridge -v` — PASS, 53 tests
 
 ## Remaining Issues
-Pending implementation.
+Transport-specific runtime launch remains source/development configurable;
+packaging location is TASK-028.
 
 ## Completion
-- Status: TODO
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-27
 - Commit: none

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useKeyboard } from "@opentui/react";
 import { Composer } from "../components/Composer";
 import { Conversation } from "../components/Conversation";
 import { ErrorBanner } from "../components/Errors";
@@ -31,6 +32,7 @@ export type AppProps = {
   onCancel?: () => void;
   /** Placeholder hook for the TASK-024 command palette surface. */
   onCommandPalette?: () => void;
+  onOpenSessionManager?: () => void;
   /** Invoke a slash command through the backend. */
   onCommand?: (name: string, argument?: string) => void;
   /** Session operations through backend callbacks. */
@@ -57,6 +59,7 @@ export function App({
   onSubmit = noop,
   onCancel,
   onCommandPalette,
+  onOpenSessionManager,
   onCommand = noop,
   onListSessions,
   onNewSession = noop,
@@ -79,6 +82,13 @@ export function App({
     latestError !== null && latestError.id !== dismissedErrorId
       ? latestError
       : null;
+
+  useKeyboard((event) => {
+    if (event.name === "s" && event.ctrl) {
+      event.preventDefault();
+      onOpenSessionManager?.();
+    }
+  });
 
   return (
     <ThemeProvider theme={state.theme} availableThemes={state.availableThemes}>

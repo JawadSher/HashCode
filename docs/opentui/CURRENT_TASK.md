@@ -57,7 +57,13 @@ Conversation sticky scrolling/follow controls, resize-aware shell/layout
 hardening, compact approval bounds, and tests are complete. Frontend typecheck
 and Vitest pass (17 files, 137 tests); existing OpenTUI smokes pass.
 
-No task is currently active. TASK-026 is next and must not start without
+TASK-026 (Wire frontend application to backend transport and remove static
+shell data) is DONE. The production root is wired to the transport, backend
+state/controller actions and error/connection handling are implemented, and
+targeted fake-transport tests pass. Frontend typecheck and Vitest pass (18
+files, 138 tests); backend bridge tests pass (53).
+
+No task is currently active. TASK-027 is next and must not start without
 explicit authorization.
 
 ## Completed recently
@@ -77,8 +83,9 @@ explicit authorization.
 - TASK-023: Build approval interface with correlated decisions and typed deletion confirmation - DONE
 - TASK-024: Build session and slash-command UI surfaces - DONE
 - TASK-025: Harden scrolling, resizing, and narrow-terminal behavior - DONE
+- TASK-026: Wire frontend application to backend transport and remove static shell data - DONE
 
 ## Next available task
 
-TASK-026 (Wire frontend application to backend transport and remove static shell
-data) is the next eligible task and requires explicit authorization.
+TASK-027 (Add frontend component and interaction test suite) is the next
+eligible task and requires explicit authorization.

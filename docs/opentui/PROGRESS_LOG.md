@@ -38,6 +38,23 @@ actually created and verified.
 - **Next available task:** TASK-026 — Wire frontend application to backend
   transport and remove static shell data.
 
+## TASK-026 — Wire frontend application to backend transport and remove static shell data
+
+- **Status:** DONE
+- **Completion date:** 2026-12-27
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Added `useBackend` and production `main.tsx` transport
+  wiring to `TransportClient`, with backend state synchronization, send,
+  approval, command, session, cancel, and shutdown action surfaces,
+  connection/error/diagnostic handling, and Ctrl+C cancel. Added fake-
+  transport action tests.
+- **Tests executed:**
+  - `cd ui; npm run typecheck` -> PASS
+  - `cd ui; npm test` -> PASS — 18 test files, 138 tests
+  - `uv run python -m unittest tests.test_backend_bridge -v` -> PASS, 53 tests
+- **Known limitations:** Runtime packaging/installer launch location remains TASK-028.
+- **Next available task:** TASK-027.
+
 ## TASK-023 — Build approval interface with correlated decisions and typed deletion confirmation
 
 - **Status:** DONE
