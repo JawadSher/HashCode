@@ -100,6 +100,9 @@ layered in.
 - Added `ui/src/app/app-shell.test.ts` with responsive layout, pure view-tree
   rendering, empty-state fallback, compact behavior, theme-token surface, and
   composition-slot coverage.
+- Added `ui/scripts/smoke-shell.tsx` and `npm run smoke:shell` to render the real
+  `App` through the OpenTUI test renderer at wide and compact terminal sizes,
+  asserting visible and hidden content in actual captured frames.
 - Updated the TASK-018 UI color-hygiene test to follow the shell composition
   root after moving theme usage out of `main.tsx`.
 
@@ -112,8 +115,10 @@ layered in.
 - `ui/src/components/Header.tsx` (new)
 - `ui/src/components/Welcome.tsx` (new)
 - `ui/src/components/index.ts` (new)
+- `ui/scripts/smoke-shell.tsx` (new)
 - `ui/src/main.tsx`
 - `ui/src/themes/themes.test.ts`
+- `ui/package.json`
 - `docs/opentui/tasks/TASK-019.md`
 - `docs/opentui/TASK_BOARD.md`
 - `docs/opentui/CURRENT_TASK.md`
@@ -125,14 +130,14 @@ layered in.
   - `src/state.test.ts`: 3 passed
   - `src/themes/themes.test.ts`: 9 passed
   - `src/app/app-shell.test.ts`: 11 passed
-- OpenTUI native `testRender` could not be executed in this environment because
-  Bun is not installed and Node 20 lacks OpenTUI native FFI support; component
-  view-tree tests run under Vitest and cover the same normal/compact states.
+- `cd ui && npx bun@1.5.0 scripts/smoke-shell.tsx` (OpenTUI test renderer,
+  wide and compact): PASS — `OpenTUI shell smoke PASS`
+- `cd ui && npx bun@1.5.0 scripts/smoke-renderer.tsx`: PASS — `OpenTUI renderer
+  smoke PASS`
 - Existing backend regression suite remains green (72 tests).
 
 ## Remaining Issues
-None for TASK-019. TASK-020+ require separate authorization. Native rendered
-frame smoke remains dependent on a supported Bun runtime (TASK-002 runtime).
+None for TASK-019. TASK-020+ require separate authorization.
 
 ## Completion
 - Status: DONE
