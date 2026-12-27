@@ -417,10 +417,11 @@ unless it also appears under "Current implemented state".
   the cache, runs locked dependency installation, and launches `bun run start`.
 - Default `hashcode` behavior remains unchanged.
 - This task is BLOCKED for completion because live Windows provision/download,
-  locked dependency install, and installed-wheel launch verification exceeded
-  the environment's probe windows and did not produce a result. Packaging and
-  static wheel tests pass. Windows ARM64 remains unverified; no support claim
-  is made.
+  and installed-wheel launch verification could not complete in this
+  environment. GitHub release-asset download probes from both urllib and
+  PowerShell hung/failed. Packaged frontend cache preparation, locked dependency
+  install, and renderer smoke pass using the existing pinned Bun 1.5.0 runtime.
+  Windows ARM64 remains unverified; no support claim is made.
 
 - Local environment: Windows, Node v20.19.6, npm 11.21.3, no `bun` on PATH,
   uv 0.13.7, Python 3.14.6.

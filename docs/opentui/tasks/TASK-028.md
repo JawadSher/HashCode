@@ -85,10 +85,13 @@ frontend source into the Python wheel. Added `hashcode-opentui` as a non-default
 entrypoint and documented cache/architecture behavior. The wheel build and
 packaging tests pass, as do packaging/installer tests and the full Python suite.
 
-Actual installed-launch verification could not be completed in this session:
-the provisioner probe did not produce output and exceeded repeated 30–120 second
-wait windows in the current environment (including direct virtualenv Python).
-The probe should be rerun with network/process visibility before marking DONE.
+Actual GitHub-release download could not be completed in this session:
+urllib and PowerShell asset-download probes both remained blocked/hanging.
+The launcher now has bounded download timeout/error reporting. Packaged
+frontend cache preparation, locked dependency installation, and renderer smoke
+were verified using the already-provisioned pinned local Bun 1.5.0 runtime.
+End-user download/bootstrap and `hashcode-opentui` from a clean installed
+environment remain unverified.
 
 ## Files Changed
 Not yet complete; in-scope implementation currently includes:
@@ -105,17 +108,18 @@ Not yet complete; in-scope implementation currently includes:
 - Packaging/installer/distribution/opentui suites — PASS, 70 tests
 - Full Python suite — PASS, exit 0 (long-running; final output exceeded tool
   limit)
-- Provisioner probe: NO RESULT (timed out after 30–120 seconds; exact blocking
-  cause not determined)
+- GitHub Bun asset download: BLOCKED/HUNG in urllib and PowerShell probes.
+- Prepared packaged frontend cache with existing pinned Bun 1.5.0: PASS.
+- Locked dependency install in prepared cache: PASS, 63 packages.
+- Packaged cache renderer smoke: PASS.
 
 ## Remaining Issues
-1. Determine whether the provisioner probe timeout is network/download,
-   eager `coding_agent` import, or environment/process startup.
-2. Verify checksumed Bun provision and locked frontend dependency install.
-3. Verify `hashcode-opentui` from an installed wheel outside the source
+1. Verify checksumed Bun download/bootstrap from GitHub in an environment with
+   working outbound release-assets access.
+2. Verify `hashcode-opentui` from an installed wheel outside the source
    checkout on Windows x64.
-4. Update/uninstall cache ownership behavior should be decided and tested.
-5. ARM64 remains unverified; do not claim support.
+3. Update/uninstall cache ownership behavior should be decided and tested.
+4. ARM64 remains unverified; do not claim support.
 
 ## Completion
 - Status: BLOCKED

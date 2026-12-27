@@ -80,10 +80,14 @@ actually created and verified.
 - **Tests executed:** `uv build` PASS; wheel contents PASS;
   `test_opentui_packaging` PASS (4); packaging/installer/distribution/opentui
   suites PASS (70); full Python suite exit 0.
-- **Blocker:** live provision/installed-launch probes exceeded repeated
-  30–120 second waits and produced no result. Exact network/process/import
-  blocker remains to be determined. No Windows x64 installed-launch pass or
-  ARM64 renderer claim is made.
+- **Additional verification:** packaged frontend cache preparation, locked
+  dependency install (63 packages), and renderer smoke PASS using the existing
+  pinned Bun 1.5.0 runtime.
+- **Blocker:** live GitHub release-asset download probes from urllib and
+  PowerShell hung/failed in this environment. The launcher now reports
+  bounded download failures; clean bootstrap/installed-wheel launch remains
+  unverified. No Windows x64 installed-launch pass or ARM64 renderer claim is
+  made.
 
 ## TASK-023 — Build approval interface with correlated decisions and typed deletion confirmation
 

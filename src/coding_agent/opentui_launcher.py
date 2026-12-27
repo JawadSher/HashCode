@@ -71,7 +71,11 @@ def ensure_bun(cache_root: Path) -> Path:
     bun = install_dir / "bun.exe"
     if bun.is_file():
         version = subprocess.run(
-            [str(bun), "--version"], capture_output=True, text=True, check=False
+            [str(bun), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
         if version.stdout.strip() == BUN_VERSION:
             return bun
@@ -82,7 +86,15 @@ def ensure_bun(cache_root: Path) -> Path:
     archive = Path(temp_name)
     url = f"https://github.com/oven-sh/bun/releases/download/bun-v{BUN_VERSION}/{asset}"
     try:
-        urllib.request.urlretrieve(url, archive)
+        print(f"Downloading pinned Bun {BUN_VERSION} for Windows {architecture}...", file=sys.stderr)
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                with archive.open("wb") as destination:
+                    shutil.copyfileobj(response, destination)
+        except Exception as error:
+            raise RuntimeError(
+                f"Unable to download Bun {BUN_VERSION} from {url}: {error}"
+            ) from error
         actual_hash = _sha256(archive)
         if actual_hash != expected_hash:
             raise RuntimeError(
@@ -99,7 +111,13 @@ def ensure_bun(cache_root: Path) -> Path:
     finally:
         archive.unlink(missing_ok=True)
 
-    version = subprocess.run([str(bun), "--version"], capture_output=True, text=True)
+    version = subprocess.run(
+        [str(bun), "--version"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
     if version.returncode != 0 or version.stdout.strip() != BUN_VERSION:
         raise RuntimeError(
             f"Installed Bun reported '{version.stdout.strip()}', expected {BUN_VERSION}"
