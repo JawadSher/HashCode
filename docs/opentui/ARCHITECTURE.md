@@ -408,6 +408,20 @@ unless it also appears under "Current implemented state".
 
 ### Runtime baseline verified by TASK-001
 
+### TASK-028 packaging state
+
+- The Python wheel stages frontend source under
+  `coding_agent/opentui_ui` and exposes the non-default
+  `hashcode-opentui` entrypoint. The launcher provisions pinned Bun 1.5.0 in
+  a per-user cache, checksum verifies downloads, copies frontend assets into
+  the cache, runs locked dependency installation, and launches `bun run start`.
+- Default `hashcode` behavior remains unchanged.
+- This task is BLOCKED for completion because live Windows provision/download,
+  locked dependency install, and installed-wheel launch verification exceeded
+  the environment's probe windows and did not produce a result. Packaging and
+  static wheel tests pass. Windows ARM64 remains unverified; no support claim
+  is made.
+
 - Local environment: Windows, Node v20.19.6, npm 11.21.3, no `bun` on PATH,
   uv 0.13.7, Python 3.14.6.
 - `@opentui/core` 0.9.19 declares `engines.bun >=1.3.14` and

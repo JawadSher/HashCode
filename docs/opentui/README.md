@@ -79,3 +79,20 @@ while it remains TODO; see `CURRENT_TASK.md` for the authoritative state).
   redacted audit log.
 - Keep stdout in backend mode exclusively for JSONL protocol messages.
 - Do not use mock UI or fake backend events to claim real integration.
+
+## Installed OpenTUI launch (TASK-028)
+
+The default `hashcode` entrypoint remains unchanged. An installed distribution
+can expose the non-default internal command:
+
+```powershell
+hashcode-opentui
+```
+
+The launcher packages frontend source in the Python wheel and provisions pinned
+Bun 1.5.0 plus locked npm dependencies in the per-user OpenTUI cache. Set
+`HASHCODE_OPENTUI_CACHE` to override the cache location (default:
+`%LOCALAPPDATA%\hashcode\opentui`). Downloads are checksum verified. Windows
+x64 is the supported/verified target for this task. Windows ARM64 provisioning
+metadata exists, but renderer execution is not claimed until genuine Windows
+ARM64 verification (TASK-031) passes.

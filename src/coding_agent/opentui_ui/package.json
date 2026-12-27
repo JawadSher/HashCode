@@ -1,0 +1,28 @@
+{
+  "name": "hashcode-opentui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/main.tsx",
+    "start": "bun src/main.tsx",
+    "smoke": "bun scripts/smoke-renderer.tsx",
+    "smoke:shell": "bun scripts/smoke-shell.tsx",
+    "smoke:conversation": "bun scripts/smoke-conversation.tsx",
+    "smoke:composer": "bun scripts/smoke-composer.tsx",
+    "smoke:status": "bun scripts/smoke-status.tsx",
+    "test:renderer": "bun scripts/test-renderer.tsx",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@opentui/core": "0.9.19",
+    "@opentui/react": "0.9.19",
+    "react": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/react": "^19.2.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.12"
+  }
+}

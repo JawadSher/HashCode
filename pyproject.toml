@@ -31,6 +31,7 @@ dependencies = [
 [project.scripts]
 hashcode = "coding_agent.cli:main"
 coding-agent = "coding_agent.cli:main"
+hashcode-opentui = "coding_agent.opentui_launcher:main"
 
 [project.urls]
 Homepage = "https://github.com/JawadSher/HashCode"

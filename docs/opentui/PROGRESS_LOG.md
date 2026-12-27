@@ -69,6 +69,22 @@ actually created and verified.
   test-utils emitted React act warnings, but both runs completed cleanly.
 - **Next available task:** TASK-028; not started.
 
+## TASK-028 — Bundle OpenTUI runtime and update packaging/installer for Windows
+
+- **Status:** BLOCKED
+- **Date:** 2026-12-27
+- **Implemented so far:** Pinned Bun 1.5.0 x64/ARM64 metadata and checksum
+  provisioning in `coding_agent/opentui_launcher.py`, staged frontend source
+  under `coding_agent/opentui_ui`, added the non-default
+  `hashcode-opentui` entrypoint, and documented cache/ARM64 limitations.
+- **Tests executed:** `uv build` PASS; wheel contents PASS;
+  `test_opentui_packaging` PASS (4); packaging/installer/distribution/opentui
+  suites PASS (70); full Python suite exit 0.
+- **Blocker:** live provision/installed-launch probes exceeded repeated
+  30–120 second waits and produced no result. Exact network/process/import
+  blocker remains to be determined. No Windows x64 installed-launch pass or
+  ARM64 renderer claim is made.
+
 ## TASK-023 — Build approval interface with correlated decisions and typed deletion confirmation
 
 - **Status:** DONE

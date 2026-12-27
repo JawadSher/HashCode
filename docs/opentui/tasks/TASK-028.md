@@ -1,7 +1,7 @@
 # TASK-028: Bundle OpenTUI runtime and update packaging/installer for Windows
 
 ## Status
-TODO
+BLOCKED
 
 ## Objective
 Devise and implement a reproducible packaging strategy so an installed HashCode
@@ -80,18 +80,44 @@ runtime/packaging strategy before switching the default CLI.
 - [ ] Record any verification that could not be executed in this environment.
 
 ## Implementation Notes
-Not started.
+Implemented a pinned per-user Bun provisioning/verification launcher and staged
+frontend source into the Python wheel. Added `hashcode-opentui` as a non-default
+entrypoint and documented cache/architecture behavior. The wheel build and
+packaging tests pass, as do packaging/installer tests and the full Python suite.
+
+Actual installed-launch verification could not be completed in this session:
+the provisioner probe did not produce output and exceeded repeated 30–120 second
+wait windows in the current environment (including direct virtualenv Python).
+The probe should be rerun with network/process visibility before marking DONE.
 
 ## Files Changed
-None yet.
+Not yet complete; in-scope implementation currently includes:
+- `pyproject.toml`
+- `src/coding_agent/opentui_launcher.py`
+- `src/coding_agent/opentui_ui/*`
+- `tests/test_opentui_packaging.py`
+- `docs/opentui/README.md`
 
 ## Test Results
-Not run yet.
+- `uv build` — PASS
+- Wheel asset inspection — PASS
+- `uv run python -m unittest tests.test_opentui_packaging -v` — PASS, 4 tests
+- Packaging/installer/distribution/opentui suites — PASS, 70 tests
+- Full Python suite — PASS, exit 0 (long-running; final output exceeded tool
+  limit)
+- Provisioner probe: NO RESULT (timed out after 30–120 seconds; exact blocking
+  cause not determined)
 
 ## Remaining Issues
-Pending implementation.
+1. Determine whether the provisioner probe timeout is network/download,
+   eager `coding_agent` import, or environment/process startup.
+2. Verify checksumed Bun provision and locked frontend dependency install.
+3. Verify `hashcode-opentui` from an installed wheel outside the source
+   checkout on Windows x64.
+4. Update/uninstall cache ownership behavior should be decided and tested.
+5. ARM64 remains unverified; do not claim support.
 
 ## Completion
-- Status: TODO
+- Status: BLOCKED
 - Completed date:
 - Commit: none

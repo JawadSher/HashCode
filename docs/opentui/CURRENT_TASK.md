@@ -94,4 +94,7 @@ requested "27, & 28 one by one", this session stops after TASK-027.
 ## Next available task
 
 TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
-is the next eligible task and requires explicit authorization.
+is BLOCKED pending an installed-launch/provisioning probe. Implementation and
+packaging tests are present, but actual Bun download/dependency install and
+installed wheel launch could not be verified within repeated environment
+timeouts. Windows ARM64 remains unverified.
