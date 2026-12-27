@@ -9,6 +9,7 @@
     "smoke:shell": "bun scripts/smoke-shell.tsx",
     "smoke:conversation": "bun scripts/smoke-conversation.tsx",
     "smoke:composer": "bun scripts/smoke-composer.tsx",
+    "smoke:status": "bun scripts/smoke-status.tsx",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

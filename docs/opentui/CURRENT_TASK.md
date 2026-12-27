@@ -35,9 +35,16 @@ acceptance criteria met; see `tasks/TASK-021.md` for completion details.
 Frontend typecheck and Vitest pass (8 files, 77 tests); OpenTUI composer, shell,
 conversation, and renderer smoke tests pass.
 
-No task is currently active. TASK-022 (Build tool activity, status bar,
-loading, and error components) and TASK-023 (Build approval interface) are
-authorized in sequence. TASK-024+ remain gated by unmet dependencies.
+TASK-022 (Build tool activity, status bar, loading, and error components) is
+DONE. All acceptance criteria met; see `tasks/TASK-022.md` for completion
+details. Frontend typecheck and Vitest pass (13 files, 117 tests); OpenTUI
+composition, status/activity, shell, conversation, and renderer smoke tests
+pass.
+
+No task is currently active. TASK-023 (Build approval interface with
+correlated decisions and typed deletion confirmation) is next and authorized
+by the user's request to work on TASK-021, TASK-022, and TASK-023 one by one.
+TASK-024+ remain gated by unmet dependencies.
 
 ## Completed recently
 
@@ -52,10 +59,11 @@ authorized in sequence. TASK-024+ remain gated by unmet dependencies.
 - TASK-019: Build responsive OpenTUI application shell, header, and welcome screen - DONE
 - TASK-020: Build conversation view and message components - DONE
 - TASK-021: Build message composer and keyboard interactions - DONE
+- TASK-022: Build tool activity, status bar, loading, and error components - DONE
 
 ## Next available task
 
-TASK-022 (Build tool activity, status bar, loading, and error components) is
-next and authorized by the user's request to work on TASK-021, TASK-022, and
-TASK-023 one by one. TASK-023 follows after TASK-022; TASK-024+ remain gated by
+TASK-023 (Build approval interface with correlated decisions and typed deletion
+confirmation) follows after TASK-022 and is authorized by the user's request to
+work on TASK-021, TASK-022, and TASK-023 one by one. TASK-024+ remain gated by
 unmet dependencies.

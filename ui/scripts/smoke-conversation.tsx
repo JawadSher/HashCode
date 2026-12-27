@@ -68,7 +68,10 @@ async function capture(state: AppState, width: number, height: number): Promise<
   }
 }
 
-const wideFrame = await capture(fullState, 100, 32);
+// TASK-021/022 add composer, loading, and status chrome around the
+// conversation, so use a taller viewport to keep all message variants
+// visible alongside the shell regions.
+const wideFrame = await capture(fullState, 100, 40);
 for (const expected of [
   "HashCode",
   "You",
@@ -87,7 +90,7 @@ for (const expected of [
   }
 }
 
-const compactFrame = await capture(longState, 40, 14);
+const compactFrame = await capture(longState, 40, 24);
 if (!compactFrame.includes("HashCode")) {
   throw new Error(`Compact conversation frame missing header:\n${compactFrame}`);
 }

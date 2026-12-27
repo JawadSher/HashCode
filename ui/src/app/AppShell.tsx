@@ -9,11 +9,17 @@ import { resolveResponsiveLayout, type ResponsiveLayout } from "./layout";
 
 export type AppShellProps = {
   state: AppState;
+  /** Error banner region shown above primary content (TASK-022). */
+  error?: ReactNode;
   /** Primary content region (TASK-020 conversation or welcome state). */
   conversation?: ReactNode;
+  /** Tool activity panel region above the composer (TASK-022). */
+  activity?: ReactNode;
+  /** Loading indicator region above the composer (TASK-022). */
+  loading?: ReactNode;
   /** Composer region (TASK-021). */
   composer?: ReactNode;
-  /** Status region reserved for TASK-022. */
+  /** Status bar region (TASK-022). */
   statusBar?: ReactNode;
 };
 
@@ -24,7 +30,10 @@ export type AppShellViewProps = AppShellProps & {
 
 export function AppShellView({
   state,
+  error,
   conversation,
+  activity,
+  loading,
   composer,
   statusBar,
   tokens,
@@ -42,6 +51,11 @@ export function AppShellView({
       overflow="hidden"
     >
       <HeaderView state={state} tokens={tokens} layout={layout} />
+      {error ? (
+        <box id="error-region" flexDirection="column" flexShrink={0} width="100%">
+          {error}
+        </box>
+      ) : null}
       <box
         id="content-region"
         flexDirection="column"
@@ -53,6 +67,26 @@ export function AppShellView({
           <WelcomeView state={state} tokens={tokens} layout={layout} />
         )}
       </box>
+      {activity ? (
+        <box
+          id="activity-region"
+          flexDirection="column"
+          flexShrink={0}
+          marginTop={layout.compact ? 0 : 1}
+        >
+          {activity}
+        </box>
+      ) : null}
+      {loading ? (
+        <box
+          id="loading-region"
+          flexDirection="column"
+          flexShrink={0}
+          marginTop={layout.compact ? 0 : 1}
+        >
+          {loading}
+        </box>
+      ) : null}
       {composer ? (
         <box
           id="composer-region"
@@ -80,7 +114,10 @@ export function AppShellView({
 
 export function AppShell({
   state,
+  error,
   conversation,
+  activity,
+  loading,
   composer,
   statusBar,
 }: AppShellProps) {
@@ -90,7 +127,10 @@ export function AppShell({
   return (
     <AppShellView
       state={state}
+      error={error}
       conversation={conversation}
+      activity={activity}
+      loading={loading}
       composer={composer}
       statusBar={statusBar}
       tokens={tokens}

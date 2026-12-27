@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, initialState, isAgentBusyStatus } from "./state";
+import {
+  MAX_ERROR_HISTORY,
+  applyEvent,
+  dismissAppError,
+  initialState,
+  isAgentBusyStatus,
+  recordAppError,
+  selectLatestError,
+  selectRunningToolActivities,
+  setConnectionStatus,
+} from "./state";
 
 describe("applyEvent", () => {
   it("ignores repeated and out-of-order protocol sequence numbers", () => {
@@ -57,5 +67,216 @@ describe("applyEvent", () => {
     for (const status of ["idle", "error", "cancelled", ""]) {
       expect(isAgentBusyStatus(status)).toBe(false);
     }
+  });
+
+  it("marks the connection connected when hello arrives", () => {
+    expect(initialState.connection).toBe("connecting");
+    const connected = applyEvent(initialState, 0, {
+      type: "hello",
+      sessionId: "s1",
+      cwd: "D:/demo",
+      model: "model",
+      provider: "provider",
+      mode: "build",
+    });
+    expect(connected.connection).toBe("connected");
+    expect(connected.status).toBe("idle");
+  });
+
+  it("tracks tool activity lifecycle by stable ID in first-appearance order", () => {
+    const started = applyEvent(initialState, 0, {
+      type: "tool_start",
+      id: "t1",
+      name: "read_file",
+      summary: "Reading parser",
+      target: "src/parser.ts",
+    });
+    const second = applyEvent(started, 1, {
+      type: "tool_start",
+      id: "t2",
+      name: "grep",
+      summary: "Searching",
+    });
+    const updated = applyEvent(second, 2, {
+      type: "tool_update",
+      id: "t1",
+      summary: "Read 120 lines",
+    });
+    const ended = applyEvent(updated, 3, {
+      type: "tool_end",
+      id: "t2",
+      summary: "3 matches",
+      success: true,
+      outcome: "blocked",
+    });
+
+    expect(ended.toolActivities).toEqual([
+      {
+        id: "t1",
+        name: "read_file",
+        summary: "Read 120 lines",
+        target: "src/parser.ts",
+        status: "running",
+      },
+      {
+        id: "t2",
+        name: "grep",
+        summary: "3 matches",
+        status: "blocked",
+      },
+    ]);
+    expect(ended.toolActivities.map(({ id }) => id)).toEqual(["t1", "t2"]);
+    expect(selectRunningToolActivities(ended.toolActivities).map(({ id }) => id)).toEqual([
+      "t1",
+    ]);
+
+    const finished = applyEvent(ended, 4, {
+      type: "tool_end",
+      id: "t1",
+      summary: "Read complete",
+      success: true,
+    });
+    expect(finished.toolActivities[0]).toMatchObject({
+      id: "t1",
+      summary: "Read complete",
+      status: "completed",
+    });
+    expect(finished.toolActivities.map(({ id }) => id)).toEqual(["t1", "t2"]);
+  });
+
+  it("maps tool end outcomes to terminal activity statuses", () => {
+    const cases = [
+      [{ success: true }, "completed"],
+      [{ success: false }, "failed"],
+      [{ success: false, outcome: "denied" }, "denied"],
+      [{ success: false, outcome: "blocked" }, "blocked"],
+      [{ success: false, outcome: "cancelled" }, "cancelled"],
+    ] as const;
+    let state = applyEvent(initialState, 0, {
+      type: "tool_start",
+      id: "t1",
+      name: "write_file",
+      summary: "Writing",
+    });
+    let sequence = 1;
+    for (const [end, expected] of cases) {
+      const ended = applyEvent(state, sequence++, {
+        type: "tool_end",
+        id: "t1",
+        summary: `result ${expected}`,
+        ...end,
+      });
+      expect(ended.toolActivities[0].status).toBe(expected);
+      state = applyEvent(ended, sequence++, {
+        type: "tool_start",
+        id: "t1",
+        name: "write_file",
+        summary: "Writing again",
+      });
+    }
+  });
+
+  it("creates a placeholder activity for an unknown update/end ID", () => {
+    const updated = applyEvent(initialState, 0, {
+      type: "tool_update",
+      id: "late",
+      summary: "late update",
+    });
+    expect(updated.toolActivities).toEqual([
+      {
+        id: "late",
+        name: "tool",
+        summary: "late update",
+        status: "running",
+      },
+    ]);
+
+    const ended = applyEvent(initialState, 0, {
+      type: "tool_end",
+      id: "late-end",
+      summary: "late end",
+      success: false,
+      outcome: "failed",
+    });
+    expect(ended.toolActivities).toEqual([
+      {
+        id: "late-end",
+        name: "tool",
+        summary: "late end",
+        status: "failed",
+      },
+    ]);
+  });
+
+  it("records backend errors, selects the latest, and supports dismissal", () => {
+    const first = applyEvent(initialState, 0, {
+      type: "error",
+      message: "first failure",
+      code: "E1",
+      detail: "extra detail",
+    });
+    expect(first.status).toBe("error");
+    expect(first.errors).toEqual([
+      {
+        id: "error:0",
+        source: "backend",
+        message: "first failure",
+        code: "E1",
+        detail: "extra detail",
+      },
+    ]);
+    expect(selectLatestError(first)?.message).toBe("first failure");
+
+    const second = applyEvent(first, 1, {
+      type: "error",
+      message: "second failure",
+    });
+    expect(selectLatestError(second)?.id).toBe("error:1");
+    expect(second.messages.map(({ id }) => id)).toEqual(["error:0", "error:1"]);
+
+    const dismissedLatest = dismissAppError(second);
+    expect(dismissedLatest.errors.map(({ id }) => id)).toEqual(["error:0"]);
+    expect(dismissAppError(dismissedLatest, "missing")).toBe(dismissedLatest);
+    expect(dismissAppError(
+      {
+        ...second,
+        errors: [],
+      },
+    ).errors).toEqual([]);
+  });
+
+  it("records connection/protocol errors and bounds error history", () => {
+    let state = setConnectionStatus(initialState, "connected");
+    expect(setConnectionStatus(state, "connected")).toBe(state);
+    expect(setConnectionStatus(state, "disconnected").connection).toBe(
+      "disconnected",
+    );
+
+    const protocol = recordAppError(state, {
+      id: "protocol-1",
+      source: "protocol",
+      message: "bad frame",
+    });
+    expect(protocol.connection).toBe("connected");
+    expect(protocol.errors[0].source).toBe("protocol");
+
+    const connection = recordAppError(state, {
+      source: "connection",
+      message: "backend exited",
+    });
+    expect(connection.connection).toBe("error");
+    expect(selectLatestError(connection)?.source).toBe("connection");
+
+    let many = state;
+    for (let i = 0; i < MAX_ERROR_HISTORY + 5; i += 1) {
+      many = recordAppError(many, {
+        id: `err-${i}`,
+        source: "backend",
+        message: `failure ${i}`,
+      });
+    }
+    expect(many.errors).toHaveLength(MAX_ERROR_HISTORY);
+    expect(many.errors[0].id).toBe("err-5");
+    expect(selectLatestError(many)?.id).toBe(`err-${MAX_ERROR_HISTORY + 4}`);
   });
 });

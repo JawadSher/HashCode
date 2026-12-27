@@ -1,6 +1,16 @@
+import { useState } from "react";
 import { Composer } from "../components/Composer";
 import { Conversation } from "../components/Conversation";
-import { initialState, isAgentBusyStatus, type AppState } from "../state";
+import { ErrorBanner } from "../components/Errors";
+import { LoadingIndicator } from "../components/Loading";
+import { StatusBar } from "../components/StatusBar";
+import { ToolActivityPanel } from "../components/ToolActivity";
+import {
+  initialState,
+  isAgentBusyStatus,
+  selectLatestError,
+  type AppState,
+} from "../state";
 import { ThemeProvider } from "../themes";
 import { AppShell } from "./AppShell";
 
@@ -30,11 +40,33 @@ export function App({
   composerDisabled = false,
 }: AppProps) {
   const busy = composerBusy ?? isAgentBusyStatus(state.status);
+  const latestError = selectLatestError(state);
+  const [dismissedErrorId, setDismissedErrorId] = useState<string | null>(null);
+  const visibleError =
+    latestError !== null && latestError.id !== dismissedErrorId
+      ? latestError
+      : null;
+
   return (
     <ThemeProvider theme={state.theme} availableThemes={state.availableThemes}>
       <AppShell
         state={state}
+        error={
+          visibleError !== null ? (
+            <ErrorBanner
+              error={visibleError}
+              onDismiss={() => setDismissedErrorId(visibleError.id)}
+            />
+          ) : undefined
+        }
         conversation={<Conversation state={state} />}
+        activity={
+          state.toolActivities.length > 0 ? (
+            <ToolActivityPanel state={state} />
+          ) : undefined
+        }
+        loading={<LoadingIndicator state={state} />}
+        statusBar={<StatusBar state={state} />}
         composer={
           <Composer
             onSubmit={onSubmit}

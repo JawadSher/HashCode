@@ -1,4 +1,4 @@
-import type { BackendEvent } from "./protocol";
+import type { BackendEvent, ToolOutcome } from "./protocol";
 import {
   DEFAULT_THEME_NAME,
   THEME_NAMES,
@@ -26,10 +26,42 @@ export type Message = {
   success?: boolean;
 };
 
+export type ConnectionStatus =
+  | "connecting"
+  | "connected"
+  | "disconnected"
+  | "error";
+
+export type ToolActivityStatus = "running" | ToolOutcome;
+
+export type ToolActivity = {
+  id: string;
+  name: string;
+  summary: string;
+  target?: string;
+  status: ToolActivityStatus;
+  durationMs?: number;
+};
+
+export type AppErrorSource = "connection" | "protocol" | "backend";
+
+export type AppError = {
+  id: string;
+  source: AppErrorSource;
+  message: string;
+  code?: string;
+  detail?: string;
+};
+
+export const MAX_ERROR_HISTORY = 20;
+
 export type AppState = {
   messages: Message[];
   status: string;
   detail: string;
+  connection: ConnectionStatus;
+  toolActivities: ToolActivity[];
+  errors: AppError[];
   sessionId: string;
   cwd: string;
   model: string;
@@ -58,6 +90,9 @@ export const initialState: AppState = {
   messages: [],
   status: "idle",
   detail: "Ready",
+  connection: "connecting",
+  toolActivities: [],
+  errors: [],
   sessionId: "",
   cwd: "",
   model: "",
@@ -67,6 +102,80 @@ export const initialState: AppState = {
   availableThemes: [...THEME_NAMES],
   lastSequence: -1,
 };
+
+function toolActivityStatus(
+  success: boolean,
+  outcome: ToolOutcome | undefined,
+): ToolActivityStatus {
+  if (outcome !== undefined) return outcome;
+  return success ? "completed" : "failed";
+}
+
+function upsertToolActivity(
+  activities: ToolActivity[],
+  id: string,
+  update: (existing: ToolActivity | undefined) => ToolActivity,
+): ToolActivity[] {
+  const index = activities.findIndex((activity) => activity.id === id);
+  if (index < 0) return [...activities, update(undefined)];
+  return activities.map((activity, current) =>
+    current === index ? update(activity) : activity,
+  );
+}
+
+function appendError(state: AppState, error: AppError): AppError[] {
+  return [...state.errors, error].slice(-MAX_ERROR_HISTORY);
+}
+
+/** Update the transport connection status (used by TASK-026 wiring/tests). */
+export function setConnectionStatus(
+  state: AppState,
+  connection: ConnectionStatus,
+): AppState {
+  return state.connection === connection ? state : { ...state, connection };
+}
+
+/** Record a connection/protocol/backend error without discarding history. */
+export function recordAppError(
+  state: AppState,
+  error: Omit<AppError, "id"> & { id?: string },
+): AppState {
+  const id =
+    error.id ??
+    `error:${error.source}:${state.lastSequence}:${state.errors.length}`;
+  const next: AppError = {
+    id,
+    source: error.source,
+    message: error.message,
+    ...(error.code !== undefined ? { code: error.code } : {}),
+    ...(error.detail !== undefined ? { detail: error.detail } : {}),
+  };
+  return {
+    ...state,
+    connection: error.source === "connection" ? "error" : state.connection,
+    errors: appendError(state, next),
+  };
+}
+
+/** Dismiss a specific error, or the latest error when no id is supplied. */
+export function dismissAppError(state: AppState, id?: string): AppState {
+  if (state.errors.length === 0) return state;
+  const targetId = id ?? state.errors[state.errors.length - 1].id;
+  const errors = state.errors.filter((error) => error.id !== targetId);
+  return errors.length === state.errors.length ? state : { ...state, errors };
+}
+
+export function selectLatestError(state: AppState): AppError | null {
+  return state.errors.length > 0
+    ? state.errors[state.errors.length - 1]
+    : null;
+}
+
+export function selectRunningToolActivities(
+  activities: readonly ToolActivity[],
+): ToolActivity[] {
+  return activities.filter((activity) => activity.status === "running");
+}
 
 export function applyEvent(
   state: AppState,
@@ -99,6 +208,7 @@ export function applyEvent(
           : resolveAvailableThemes(event.themes, [theme]);
       return {
         ...next,
+        connection: "connected",
         sessionId: event.sessionId,
         cwd: event.cwd,
         model: event.model,
@@ -134,13 +244,30 @@ export function applyEvent(
         item.id === event.id ? { ...item, streaming: false } : item,
       );
       break;
-    case "tool_start":
+    case "tool_start": {
       appendOnce({
         id: event.id,
         role: "tool",
         text: `${event.name}: ${event.summary}`,
       });
+      next.toolActivities = upsertToolActivity(
+        next.toolActivities,
+        event.id,
+        (existing) => ({
+          ...(existing ?? {}),
+          id: event.id,
+          name: event.name,
+          summary: event.summary,
+          status: "running",
+          ...(event.target !== undefined
+            ? { target: event.target }
+            : existing?.target !== undefined
+              ? { target: existing.target }
+              : {}),
+        }),
+      );
       break;
+    }
     case "tool_update": {
       const current = next.messages.find((item) => item.id === event.id);
       appendOnce({
@@ -150,6 +277,19 @@ export function applyEvent(
           ? `${current.text.split(LINE_BREAK)[0]}${LINE_BREAK}${event.summary}`
           : event.summary,
       });
+      next.toolActivities = upsertToolActivity(
+        next.toolActivities,
+        event.id,
+        (existing) =>
+          existing
+            ? { ...existing, summary: event.summary }
+            : {
+                id: event.id,
+                name: "tool",
+                summary: event.summary,
+                status: "running",
+              },
+      );
       break;
     }
     case "tool_end": {
@@ -161,6 +301,20 @@ export function applyEvent(
           ? `${current.text.split(LINE_BREAK)[0]}${LINE_BREAK}${event.summary}`
           : event.summary,
       });
+      const status = toolActivityStatus(event.success, event.outcome);
+      next.toolActivities = upsertToolActivity(
+        next.toolActivities,
+        event.id,
+        (existing) =>
+          existing
+            ? { ...existing, summary: event.summary, status }
+            : {
+                id: event.id,
+                name: "tool",
+                summary: event.summary,
+                status,
+              },
+      );
       break;
     }
     case "status":
@@ -172,6 +326,13 @@ export function applyEvent(
         id: `error:${sequence}`,
         role: "error",
         text: event.message,
+      });
+      next.errors = appendError(next, {
+        id: `error:${sequence}`,
+        source: "backend",
+        message: event.message,
+        ...(event.code !== undefined ? { code: event.code } : {}),
+        ...(event.detail !== undefined ? { detail: event.detail } : {}),
       });
       next.status = "error";
       next.detail = event.message;
