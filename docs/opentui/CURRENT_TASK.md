@@ -20,12 +20,14 @@ TASK-017 (Expand frontend state and reducer for full agent lifecycle) is DONE. A
 
 TASK-018 (Implement frontend theme system and remove hardcoded colors) is DONE.
 All acceptance criteria met; see `tasks/TASK-018.md` for completion details.
-Frontend typecheck and Vitest pass (3 files, 26 tests).
 
-No task is currently active. TASK-019 (Build responsive OpenTUI application
-shell, header, and welcome screen) is dependency-eligible but must not start
-without explicit user authorization. TASK-028/029/030 remain gated by unmet
-dependencies.
+TASK-019 (Build responsive OpenTUI application shell, header, and welcome
+screen) is DONE. All acceptance criteria met; see `tasks/TASK-019.md` for
+completion details. Frontend typecheck and Vitest pass (4 files, 37 tests).
+
+No task is currently active. TASK-020 (Build conversation view and message
+components) is dependency-eligible but must not start without explicit user
+authorization. TASK-028/029/030 remain gated by unmet dependencies.
 
 ## Completed recently
 
@@ -37,11 +39,12 @@ dependencies.
 - TASK-016: Implement frontend transport client with JSONL framing and process lifecycle - DONE
 - TASK-017: Expand frontend state and reducer for full agent lifecycle - DONE
 - TASK-018: Implement frontend theme system and remove hardcoded colors - DONE
+- TASK-019: Build responsive OpenTUI application shell, header, and welcome screen - DONE
 
 ## Next available task
 
-TASK-019 (Build responsive OpenTUI application shell, header, and welcome
-screen) is dependency-eligible after TASK-018, but requires explicit user
-authorization before starting.
+TASK-020 (Build conversation view and message components) is
+dependency-eligible after TASK-019, but requires explicit user authorization
+before starting.
 TASK-028/029/030 remain gated by unmet dependencies. Do not start any task
 without explicit user authorization.

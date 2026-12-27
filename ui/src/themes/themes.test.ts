@@ -198,13 +198,25 @@ describe("UI component color hygiene", () => {
   });
 
   it("uses semantic theme tokens in the application shell", () => {
-    const mainSource = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "../main.tsx"),
+    const moduleDir = dirname(fileURLToPath(import.meta.url));
+    const appSource = readFileSync(join(moduleDir, "../app/App.tsx"), "utf8");
+    const shellSource = readFileSync(
+      join(moduleDir, "../app/AppShell.tsx"),
       "utf8",
     );
-    expect(mainSource).toContain("ThemeProvider");
-    expect(mainSource).toContain("useTheme");
-    expect(mainSource).toContain("tokens.background");
-    expect(mainSource).toContain("tokens.accent");
+    const headerSource = readFileSync(
+      join(moduleDir, "../components/Header.tsx"),
+      "utf8",
+    );
+    const welcomeSource = readFileSync(
+      join(moduleDir, "../components/Welcome.tsx"),
+      "utf8",
+    );
+
+    expect(appSource).toContain("ThemeProvider");
+    expect(shellSource).toContain("useTheme");
+    expect(shellSource).toContain("tokens.background");
+    expect(headerSource).toContain("tokens.border");
+    expect(welcomeSource).toContain("tokens.accent");
   });
 });
