@@ -42,6 +42,18 @@ export type AppState = {
   lastSequence: number;
 };
 
+const BUSY_AGENT_STATUSES: ReadonlySet<string> = new Set([
+  "thinking",
+  "responding",
+  "tool",
+  "approval",
+]);
+
+/** Whether the agent status should pause composer submission without losing drafts. */
+export function isAgentBusyStatus(status: string): boolean {
+  return BUSY_AGENT_STATUSES.has(status);
+}
+
 export const initialState: AppState = {
   messages: [],
   status: "idle",

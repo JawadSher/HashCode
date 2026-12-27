@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, initialState } from "./state";
+import { applyEvent, initialState, isAgentBusyStatus } from "./state";
 
 describe("applyEvent", () => {
   it("ignores repeated and out-of-order protocol sequence numbers", () => {
@@ -48,5 +48,14 @@ describe("applyEvent", () => {
         success: true,
       },
     ]);
+  });
+
+  it("classifies busy agent statuses for composer submission gating", () => {
+    for (const status of ["thinking", "responding", "tool", "approval"]) {
+      expect(isAgentBusyStatus(status)).toBe(true);
+    }
+    for (const status of ["idle", "error", "cancelled", ""]) {
+      expect(isAgentBusyStatus(status)).toBe(false);
+    }
   });
 });

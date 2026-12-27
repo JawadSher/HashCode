@@ -30,11 +30,14 @@ acceptance criteria met; see `tasks/TASK-020.md` for completion details.
 Frontend typecheck and Vitest pass (7 files, 62 tests); OpenTUI shell and
 conversation renderer smoke tests pass.
 
-No task is currently active. TASK-021 (Build message composer and keyboard
-interactions), TASK-022 (Build tool activity, status bar, loading, and error
-components), and TASK-023 (Build approval interface) are dependency-eligible
-but must not start without explicit user authorization. TASK-024+ remain gated
-by unmet dependencies.
+TASK-021 (Build message composer and keyboard interactions) is DONE. All
+acceptance criteria met; see `tasks/TASK-021.md` for completion details.
+Frontend typecheck and Vitest pass (8 files, 77 tests); OpenTUI composer, shell,
+conversation, and renderer smoke tests pass.
+
+No task is currently active. TASK-022 (Build tool activity, status bar,
+loading, and error components) and TASK-023 (Build approval interface) are
+authorized in sequence. TASK-024+ remain gated by unmet dependencies.
 
 ## Completed recently
 
@@ -48,11 +51,11 @@ by unmet dependencies.
 - TASK-018: Implement frontend theme system and remove hardcoded colors - DONE
 - TASK-019: Build responsive OpenTUI application shell, header, and welcome screen - DONE
 - TASK-020: Build conversation view and message components - DONE
+- TASK-021: Build message composer and keyboard interactions - DONE
 
 ## Next available task
 
-TASK-021 (Build message composer and keyboard interactions) is
-dependency-eligible after TASK-020, but requires explicit user authorization
-before starting. TASK-022 and TASK-023 are also dependency-eligible; TASK-024+
-remain gated by unmet dependencies. Do not start any task without explicit
-user authorization.
+TASK-022 (Build tool activity, status bar, loading, and error components) is
+next and authorized by the user's request to work on TASK-021, TASK-022, and
+TASK-023 one by one. TASK-023 follows after TASK-022; TASK-024+ remain gated by
+unmet dependencies.

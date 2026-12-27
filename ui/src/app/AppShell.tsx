@@ -9,11 +9,11 @@ import { resolveResponsiveLayout, type ResponsiveLayout } from "./layout";
 
 export type AppShellProps = {
   state: AppState;
-  /** Primary content region; TASK-020 will mount the conversation here. */
+  /** Primary content region (TASK-020 conversation or welcome state). */
   conversation?: ReactNode;
-  /** Reserved composer region; TASK-021 will mount the composer here. */
+  /** Composer region (TASK-021). */
   composer?: ReactNode;
-  /** Reserved status region; TASK-022 will mount the status bar here. */
+  /** Status region reserved for TASK-022. */
   statusBar?: ReactNode;
 };
 

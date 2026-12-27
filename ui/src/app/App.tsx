@@ -1,22 +1,50 @@
+import { Composer } from "../components/Composer";
 import { Conversation } from "../components/Conversation";
-import { initialState, type AppState } from "../state";
+import { initialState, isAgentBusyStatus, type AppState } from "../state";
 import { ThemeProvider } from "../themes";
 import { AppShell } from "./AppShell";
+
+const noop = () => {};
 
 export type AppProps = {
   /** App state is owned by the wiring layer (TASK-026) or supplied by tests. */
   state?: AppState;
+  /** Callback for composer submission; wired to the backend in TASK-026. */
+  onSubmit?: (text: string) => void;
+  /** Callback for Esc/cancel in the composer; wired to the backend in TASK-026. */
+  onCancel?: () => void;
+  /** Placeholder hook for the TASK-024 command palette surface. */
+  onCommandPalette?: () => void;
+  /** Override derived agent-busy state for the composer. */
+  composerBusy?: boolean;
+  /** Disable composer submission while the backend is not connected. */
+  composerDisabled?: boolean;
 };
 
-export function App({ state = initialState }: AppProps) {
+export function App({
+  state = initialState,
+  onSubmit = noop,
+  onCancel,
+  onCommandPalette,
+  composerBusy,
+  composerDisabled = false,
+}: AppProps) {
+  const busy = composerBusy ?? isAgentBusyStatus(state.status);
   return (
     <ThemeProvider theme={state.theme} availableThemes={state.availableThemes}>
-      {/*
-        TASK-020 now supplies the conversation body (which renders the Welcome
-        screen when there are no messages). TASK-021/022 pass the composer and
-        statusBar slots.
-      */}
-      <AppShell state={state} conversation={<Conversation state={state} />} />
+      <AppShell
+        state={state}
+        conversation={<Conversation state={state} />}
+        composer={
+          <Composer
+            onSubmit={onSubmit}
+            onCancel={onCancel}
+            onCommandPalette={onCommandPalette}
+            busy={busy}
+            disabled={composerDisabled}
+          />
+        }
+      />
     </ThemeProvider>
   );
 }
