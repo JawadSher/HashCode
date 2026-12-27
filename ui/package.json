@@ -7,6 +7,7 @@
     "start": "bun src/main.tsx",
     "smoke": "bun scripts/smoke-renderer.tsx",
     "smoke:shell": "bun scripts/smoke-shell.tsx",
+    "smoke:conversation": "bun scripts/smoke-conversation.tsx",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

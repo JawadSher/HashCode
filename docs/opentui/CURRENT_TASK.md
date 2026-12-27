@@ -23,11 +23,18 @@ All acceptance criteria met; see `tasks/TASK-018.md` for completion details.
 
 TASK-019 (Build responsive OpenTUI application shell, header, and welcome
 screen) is DONE. All acceptance criteria met; see `tasks/TASK-019.md` for
-completion details. Frontend typecheck and Vitest pass (4 files, 37 tests).
+completion details.
 
-No task is currently active. TASK-020 (Build conversation view and message
-components) is dependency-eligible but must not start without explicit user
-authorization. TASK-028/029/030 remain gated by unmet dependencies.
+TASK-020 (Build conversation view and message components) is DONE. All
+acceptance criteria met; see `tasks/TASK-020.md` for completion details.
+Frontend typecheck and Vitest pass (7 files, 62 tests); OpenTUI shell and
+conversation renderer smoke tests pass.
+
+No task is currently active. TASK-021 (Build message composer and keyboard
+interactions), TASK-022 (Build tool activity, status bar, loading, and error
+components), and TASK-023 (Build approval interface) are dependency-eligible
+but must not start without explicit user authorization. TASK-024+ remain gated
+by unmet dependencies.
 
 ## Completed recently
 
@@ -40,11 +47,12 @@ authorization. TASK-028/029/030 remain gated by unmet dependencies.
 - TASK-017: Expand frontend state and reducer for full agent lifecycle - DONE
 - TASK-018: Implement frontend theme system and remove hardcoded colors - DONE
 - TASK-019: Build responsive OpenTUI application shell, header, and welcome screen - DONE
+- TASK-020: Build conversation view and message components - DONE
 
 ## Next available task
 
-TASK-020 (Build conversation view and message components) is
-dependency-eligible after TASK-019, but requires explicit user authorization
-before starting.
-TASK-028/029/030 remain gated by unmet dependencies. Do not start any task
-without explicit user authorization.
+TASK-021 (Build message composer and keyboard interactions) is
+dependency-eligible after TASK-020, but requires explicit user authorization
+before starting. TASK-022 and TASK-023 are also dependency-eligible; TASK-024+
+remain gated by unmet dependencies. Do not start any task without explicit
+user authorization.

@@ -1,4 +1,4 @@
-import { Welcome } from "../components/Welcome";
+import { Conversation } from "../components/Conversation";
 import { initialState, type AppState } from "../state";
 import { ThemeProvider } from "../themes";
 import { AppShell } from "./AppShell";
@@ -12,13 +12,11 @@ export function App({ state = initialState }: AppProps) {
   return (
     <ThemeProvider theme={state.theme} availableThemes={state.availableThemes}>
       {/*
-        TASK-020 replaces the default conversation body with the Conversation
-        component. TASK-021/022 pass the composer and statusBar slots.
+        TASK-020 now supplies the conversation body (which renders the Welcome
+        screen when there are no messages). TASK-021/022 pass the composer and
+        statusBar slots.
       */}
-      <AppShell
-        state={state}
-        conversation={<Welcome state={state} />}
-      />
+      <AppShell state={state} conversation={<Conversation state={state} />} />
     </ThemeProvider>
   );
 }

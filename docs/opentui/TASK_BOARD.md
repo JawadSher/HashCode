@@ -27,7 +27,7 @@ instruction.
 | TASK-017 | Expand frontend state and reducer for full agent lifecycle | D | TASK-003 | DONE |
 | TASK-018 | Implement frontend theme system and remove hardcoded colors | D | TASK-017 | DONE |
 | TASK-019 | Build responsive OpenTUI application shell, header, and welcome screen | D | TASK-002, TASK-017, TASK-018 | DONE |
-| TASK-020 | Build conversation view and message components | E | TASK-017, TASK-019 | TODO |
+| TASK-020 | Build conversation view and message components | E | TASK-017, TASK-019 | DONE |
 | TASK-021 | Build message composer and keyboard interactions | E | TASK-017, TASK-019 | TODO |
 | TASK-022 | Build tool activity, status bar, loading, and error components | E | TASK-008, TASK-017, TASK-019 | TODO |
 | TASK-023 | Build approval interface with correlated decisions and typed deletion confirmation | E | TASK-017, TASK-019 | TODO |

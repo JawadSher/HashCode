@@ -29,4 +29,24 @@ describe("applyEvent", () => {
     expect(duplicateStart.messages.map(({ id }) => id)).toEqual(["u1", "a1"]);
     expect(duplicateStart.messages[0].text).toBe("fix it");
   });
+
+  it("stores final reports with summary, details, and outcome", () => {
+    const state = applyEvent(initialState, 0, {
+      type: "final_report",
+      id: "r1",
+      summary: "Task complete",
+      details: "All checks passed",
+      success: true,
+    });
+
+    expect(state.messages).toEqual([
+      {
+        id: "r1",
+        role: "final_report",
+        text: "Task complete",
+        details: "All checks passed",
+        success: true,
+      },
+    ]);
+  });
 });

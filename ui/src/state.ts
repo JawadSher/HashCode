@@ -8,11 +8,22 @@ import {
 
 const LINE_BREAK = String.fromCharCode(10);
 
+export type MessageRole =
+  | "user"
+  | "assistant"
+  | "tool"
+  | "error"
+  | "final_report";
+
 export type Message = {
   id: string;
-  role: "user" | "assistant" | "tool" | "error";
+  role: MessageRole;
   text: string;
   streaming?: boolean;
+  /** Optional final-report detail text. */
+  details?: string;
+  /** Optional final-report outcome; omitted for non-report messages. */
+  success?: boolean;
 };
 
 export type AppState = {
@@ -173,13 +184,23 @@ export function applyEvent(
       }
       break;
     }
+    case "final_report": {
+      const report: Message = {
+        id: event.id,
+        role: "final_report",
+        text: event.summary,
+        success: event.success,
+      };
+      if (event.details !== undefined) report.details = event.details;
+      appendOnce(report);
+      break;
+    }
     case "session_list":
     case "session_deleted":
     case "command_result":
-    case "final_report":
     case "shutdown_ack":
-      // These TASK-017 lifecycle surfaces are intentionally no-ops here; the
-      // theme reducer only owns the theme state introduced by TASK-018.
+      // These surfaces are wired in later tasks (TASK-022+); they are
+      // intentionally ignored by the message/theme reducer for now.
       break;
   }
   return next;
