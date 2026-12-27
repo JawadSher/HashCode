@@ -32,6 +32,13 @@ export type { BackendEvent, AppState };
 const DEFAULT_BACKEND_COMMAND = "python";
 const DEFAULT_BACKEND_ARGS = ["-m", "coding_agent.backend"] as const;
 
+export function resolveBackendWorkingDirectory(
+  optionCwd?: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return optionCwd ?? environment.HASHCODE_PROJECT_ROOT;
+}
+
 export class TransportClient {
   private process: ChildProcess | null = null;
   private readonly options: TransportOptions;
@@ -77,7 +84,7 @@ export class TransportClient {
           : [...DEFAULT_BACKEND_ARGS];
       const child = spawn(command, args, {
         stdio: ["pipe", "pipe", "pipe"],
-        cwd: this.options.cwd,
+        cwd: resolveBackendWorkingDirectory(this.options.cwd),
         env: {
           ...process.env,
           FORCE_COLOR: "0",

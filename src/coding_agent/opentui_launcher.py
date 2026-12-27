@@ -263,14 +263,21 @@ def _ensure_bun_locked(cache_root: Path, architecture: str) -> Path:
     install_dir = cache_root / f"bun-{BUN_VERSION}-{architecture}"
     bun = install_dir / "bun.exe"
     if bun.is_file():
-        version = subprocess.run(
-            [str(bun), "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if version.returncode == 0 and version.stdout.strip() == BUN_VERSION:
+        try:
+            version = subprocess.run(
+                [str(bun), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            version = None
+        if (
+            version is not None
+            and version.returncode == 0
+            and version.stdout.strip() == BUN_VERSION
+        ):
             return bun
 
     fd, temp_name = tempfile.mkstemp(suffix=".zip", dir=cache_root)
@@ -371,11 +378,13 @@ def main() -> int:
     if os.name != "nt":
         print("HashCode OpenTUI packaging is currently supported on Windows only.", file=sys.stderr)
         return 2
+    project_root = Path.cwd().resolve()
     cache_root = _cache_root()
     bun = ensure_bun(cache_root)
     frontend = prepare_frontend(cache_root)
     environment = os.environ.copy()
     environment["HASHCODE_BACKEND_COMMAND"] = sys.executable
+    environment["HASHCODE_PROJECT_ROOT"] = str(project_root)
     install = subprocess.run(
         [str(bun), "install", "--frozen-lockfile"],
         cwd=frontend,

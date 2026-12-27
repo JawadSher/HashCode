@@ -96,7 +96,9 @@ TASK-029, TASK-030, or TASK-031.
 ## Next available task
 
 TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
-is BLOCKED pending successful GitHub Bun provisioning and a full installed
-wheel frontend launch. DNS resolves, but TCP connect to github.com:443 is
-denied before HTTP/redirect/TLS; the full Python suite also had one PyPI
-network-dependent install failure. Windows ARM64 remains unverified.
+is BLOCKED pending automated graceful exit verification for the interactive
+installed-wheel UI. The wheel now installs with all 56 dependencies from the
+trusted uv cache and launches outside the checkout with backend connection;
+the installed backend protocol shutdown/ack path exits cleanly. The UI stayed
+interactive under available terminal automation and required test-process
+termination. Windows ARM64 remains unverified.

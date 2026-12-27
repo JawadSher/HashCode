@@ -39,3 +39,5 @@ instruction.
 | TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | F | TASK-015, TASK-026, TASK-027, TASK-028 | TODO |
 | TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | F | TASK-029 | TODO |
 | TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | TODO |
+
+TASK-028 remains BLOCKED. The installed wheel now installs from the trusted uv cache and launches outside the checkout with backend connection; the installed backend protocol shutdown test exits cleanly. Interactive UI graceful exit automation and the prior full-suite network-dependent installer test remain unresolved. TASK-029 remains TODO.

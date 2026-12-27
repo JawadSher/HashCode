@@ -106,8 +106,12 @@ place so it does not remove unrelated per-user data. Users may remove the exact
 `%APPDATA%\hashcode` is separate and is never part of this cache policy.
 
 The committed `package-lock.json` works with Bun 1.5.0 and
-`bun install --frozen-lockfile`; a clean temporary install reported 63
-packages. No `bun.lock` migration was made because the npm lockfile works with
-the pinned runtime and dependencies were unchanged. Actual GitHub Bun asset
-download and installed-wheel frontend launch remain blocked by denied outbound
-TCP connections; see TASK-028 for command evidence and remaining checks.
+`bun install --frozen-lockfile`; clean installs reported 63 packages. No
+`bun.lock` migration was made because the npm lockfile works with the pinned
+runtime and dependencies were unchanged. A user-provided official Bun archive
+matched the pinned checksum and was used to exercise launcher provisioning,
+reuse, and corrupt-cache recovery. The wheel and all dependencies were
+installed from the trusted uv cache and the installed entrypoint launched from
+outside the checkout with a connected backend. The installed backend protocol
+shutdown/ack test passes; interactive UI graceful exit still needs automated
+terminal input verification. See TASK-028 for command evidence.

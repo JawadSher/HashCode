@@ -784,3 +784,24 @@ actually created and verified.
 - **Remaining:** Run checksumed Bun download and complete installed wheel frontend/backend protocol lifecycle with working HTTPS egress and full dependencies. Windows ARM64 renderer remains unverified.
 
 - **Audit correction:** Found and fixed concurrent Bun cache provisioning race with a bounded cross-process lock. Existing Bun version check now also requires exit code 0. Added subprocess serialization coverage. Latest `tests.test_opentui_packaging` result: 14 tests PASS; `cd ui; bun run typecheck` PASS.
+
+## TASK-028 supplied archive follow-up (2026-12-27)
+
+- Confirmed supported cache override: HASHCODE_OPENTUI_CACHE. User archive at %TEMP%\bun-windows-x64.zip: 81,664,439 bytes; SHA256 matches the pinned x64 hash.
+- With a newly empty cache at %TEMP%\hashcode-opentui-provision-7016cccf9c1d4de6a7ebcf6061a614c4, invoked the real ensure_bun() while routing its exact release URL to a loopback server serving the supplied archive. One download; executable reports Bun 1.5.0. Second call: zero downloads.
+- Corrupting cached bun.exe revealed WinError 216 escaped validation. Fixed invalid-cache version-probe handling; recovery downloaded once and restored 1.5.0; next call reused it with zero downloads.
+- Ran uv run --no-sync hashcode-opentui with the isolated cache. It installed 63 frozen packages, started the OpenTUI UI, and UI reported backend connected. Ctrl+C stopped it (exit 1). This was source-checkout execution, not installed-wheel verification. Process enumeration was denied by the environment, so orphan absence is unverified.
+- tests.test_opentui_packaging: 14 PASS after the fix. TASK-028 remains BLOCKED pending installed-wheel lifecycle and process cleanup verification.
+
+- **Installed wheel retry:** Rebuilt current wheel successfully; full dependency install into a fresh external venv failed fetching PyPI black (WinError 10013), so no installed-wheel launch claim. Process command-line enumeration after source UI stop was access-denied; no orphan-free claim.
+
+- **Actual entrypoint from empty cache:** Invoked launcher main with HASHCODE_OPENTUI_CACHE pointing to an empty temp cache and local routing of the official asset URL to the user-provided verified archive. One request; 81,664,439 bytes; Bun 1.5.0; 63 frozen packages; UI started and backend showed connected. Test UI was stopped by terminating the two Bun PIDs inside its isolated cache; main returned 4294967295. Follow-up Get-Process found no Bun/Python processes. This is source-checkout execution, not installed-wheel or graceful-exit verification.
+
+## TASK-028 final installed-wheel verification (2026-12-27)
+
+- Inspected installed entrypoint and package layout. Fixed backend cwd propagation: launcher passes the user's invocation directory as HASHCODE_PROJECT_ROOT; transport honors it while preserving explicit cwd and source-development defaults. Frontend canonical/package copies match.
+- Trusted uv cache inspected (2,479,356,215 bytes). A writable temporary cache view reused selected trusted archive data (248,862,012 bytes) because default cache lock access was denied. `uv build --wheel` passed; `uv venv` outside the repository passed; offline uv pip install of the wheel and all dependencies passed (56 packages).
+- Installed modules/assets resolve from external venv site-packages. Installed `hashcode-opentui.exe`, launched from an external temp project cwd, provisioned/reused Bun 1.5.0, frozen install checked 63 packages with no changes, started OpenTUI, and backend showed connected. UI displayed the external project cwd.
+- Installed backend protocol integration: shutdown request returned hello/session_updated/status/shutdown_ack frames, correlated ack, stdout protocol only, stderr diagnostic, exit 0.
+- Interactive UI graceful exit could not be automated through the available PTY. Stopped only Bun PIDs under the isolated test cache; no Bun process remained. Graceful UI exit is not claimed. Previous full Python suite still has one PyPI/network-dependent error and two skips. TASK-028 remains BLOCKED; TASK-029 not started.
+- Validation: packaging/downloader unittest 14 PASS; Bun typecheck PASS; Vitest 19 files / 141 tests PASS.

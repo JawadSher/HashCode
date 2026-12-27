@@ -435,6 +435,16 @@ unless it also appears under "Current implemented state".
   frontend did not launch because the fresh environment lacked
   `prompt_toolkit` and PyPI TCP access is denied. Windows ARM64 is unverified;
   no support claim is made.
+- Follow-up: the user supplied the official x64 archive (81,664,439 bytes),
+  whose SHA256 matches the pin. The launcher provisioned from an empty isolated
+  cache using those exact bytes served locally, reused the runtime on a second
+  call, recovered a deliberately corrupted executable, and the source-checkout
+  entrypoint started the UI with backend status connected. Fresh full wheel
+  dependencies were installed from the trusted uv cache, and the installed
+  entrypoint launched from outside the checkout with backend status connected.
+  The installed backend protocol returned a correlated shutdown acknowledgement
+  on protocol-only stdout and exited 0. Automated interactive UI graceful exit
+  is still unverified.
 
 - Local environment: Windows, Node v20.19.6, npm 11.21.3, no `bun` on PATH,
   uv 0.13.7, Python 3.14.6.
