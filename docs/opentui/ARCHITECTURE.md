@@ -366,6 +366,19 @@ unless it also appears under "Current implemented state".
 - Approval callback/transport wiring is not implemented by this task and
   remains TASK-026. Backend approval policy and decisions remain in Python.
 
+### Frontend command and session surfaces (TASK-024)
+
+- `ui/src/components/Commands/` provides slash-command discovery, filtering,
+  argument parsing, palette rendering, and command-result feedback. The palette
+  invokes injected callbacks and does not implement command side effects.
+- `ui/src/components/Session/` provides session list/loading/empty/error
+  rendering and explicit two-step delete confirmation with injected new,
+  resume, delete, refresh, and close callbacks.
+- `ui/src/state.ts` stores session lists and command results and handles
+  `session_list`, `session_deleted`, and `command_result` protocol events.
+  Python session and command services remain authoritative; transport wiring
+  remains TASK-026.
+
 ### Runtime baseline verified by TASK-001
 
 - Local environment: Windows, Node v20.19.6, npm 11.21.3, no `bun` on PATH,

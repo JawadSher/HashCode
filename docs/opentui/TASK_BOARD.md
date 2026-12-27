@@ -31,7 +31,7 @@ instruction.
 | TASK-021 | Build message composer and keyboard interactions | E | TASK-017, TASK-019 | DONE |
 | TASK-022 | Build tool activity, status bar, loading, and error components | E | TASK-008, TASK-017, TASK-019 | DONE |
 | TASK-023 | Build approval interface with correlated decisions and typed deletion confirmation | E | TASK-017, TASK-019 | DONE |
-| TASK-024 | Build session and slash-command UI surfaces | E | TASK-017, TASK-019, TASK-021 | TODO |
+| TASK-024 | Build session and slash-command UI surfaces | E | TASK-017, TASK-019, TASK-021 | DONE |
 | TASK-025 | Harden scrolling, resizing, and narrow-terminal behavior | E | TASK-020, TASK-021, TASK-022, TASK-023 | TODO |
 | TASK-026 | Wire frontend application to backend transport and remove static shell data | E | TASK-016, TASK-017, TASK-020, TASK-021, TASK-022, TASK-023, TASK-024, TASK-025 | TODO |
 | TASK-027 | Add frontend component and interaction test suite | F | TASK-019, TASK-020, TASK-021, TASK-022, TASK-023, TASK-024, TASK-025, TASK-026 | TODO |

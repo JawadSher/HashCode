@@ -1,7 +1,7 @@
 # TASK-024: Build session and slash-command UI surfaces
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Implement frontend session management surfaces (list/new/resume/delete status)
@@ -55,31 +55,45 @@ Python handles commands and storage.
   document precedence.
 
 ## Acceptance Criteria
-- [ ] Command palette/completion invokes all existing slash commands through
+- [x] Command palette/completion invokes all existing slash commands through
       backend callbacks and displays results/errors.
-- [ ] Session list/new/resume/delete UI works from backend state with pending/
+- [x] Session list/new/resume/delete UI works from backend state with pending/
       error/empty handling and confirmation.
-- [ ] No command/session business logic is duplicated in frontend.
-- [ ] Tests cover palette, command feedback, session flows, and confirmations;
+- [x] No command/session business logic is duplicated in frontend.
+- [x] Tests cover palette, command feedback, session flows, and confirmations;
       typecheck/tests pass.
 
 ## Testing Requirements
-- [ ] Add component/handler tests with injected backends/callbacks.
-- [ ] Run `cd ui; npx tsc --noEmit` and UI tests.
+- [x] Add component/handler tests with injected backends/callbacks.
+- [x] Run `cd ui; npx tsc --noEmit` and UI tests.
 
 ## Implementation Notes
-Not started.
+Added command discovery/palette/filter/argument parsing and command feedback
+views with injected backend callbacks. Added session manager list/loading/
+empty/error states and explicit two-step delete confirmation. State stores
+session lists, command results, loading/error metadata and handles
+session_list/session_deleted/command_result protocol events. Python remains
+authoritative for command parsing and session operations.
 
 ## Files Changed
-None yet.
+- `ui/src/components/Commands/*`
+- `ui/src/components/Session/*`
+- `ui/src/components/index.ts`
+- `ui/src/app/App.tsx`
+- `ui/src/app/AppShell.tsx`
+- `ui/src/state.ts`
+- `ui/src/state.test.ts`
+- task-management records
 
 ## Test Results
-Not run yet.
+- `cd ui; npm run typecheck` — PASS
+- `cd ui; npm test` — PASS, 16 test files and 132 tests
+- Existing Bun smokes — PASS
 
 ## Remaining Issues
-Pending implementation.
+Transport wiring remains TASK-026.
 
 ## Completion
-- Status: TODO
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-27
 - Commit: none

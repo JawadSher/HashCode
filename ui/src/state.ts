@@ -3,6 +3,7 @@ import type {
   ApprovalResolutionStatus,
   BackendEvent,
   DeletionChallenge,
+  SessionInfo,
   ToolOutcome,
 } from "./protocol";
 import {
@@ -96,6 +97,10 @@ export type AppState = {
   toolActivities: ToolActivity[];
   errors: AppError[];
   approvalRequests: ApprovalRequestState[];
+  sessions: SessionInfo[];
+  sessionsLoading: boolean;
+  sessionsError?: string;
+  commandResults: CommandResult[];
   sessionId: string;
   cwd: string;
   model: string;
@@ -106,6 +111,16 @@ export type AppState = {
   /** Known themes advertised by the backend, or all built-in themes initially. */
   availableThemes: string[];
   lastSequence: number;
+};
+
+export type CommandResult = {
+  id: string;
+  name: string;
+  success: boolean;
+  output?: string;
+  error?: string;
+  exit?: boolean;
+  clear?: boolean;
 };
 
 const BUSY_AGENT_STATUSES: ReadonlySet<string> = new Set([
@@ -128,6 +143,9 @@ export const initialState: AppState = {
   toolActivities: [],
   errors: [],
   approvalRequests: [],
+  sessions: [],
+  sessionsLoading: false,
+  commandResults: [],
   sessionId: "",
   cwd: "",
   model: "",
@@ -168,6 +186,18 @@ export function setConnectionStatus(
   connection: ConnectionStatus,
 ): AppState {
   return state.connection === connection ? state : { ...state, connection };
+}
+
+export function setSessionsLoading(
+  state: AppState,
+  loading: boolean,
+  error?: string,
+): AppState {
+  return {
+    ...state,
+    sessionsLoading: loading,
+    ...(error === undefined ? { sessionsError: undefined } : { sessionsError: error }),
+  };
 }
 
 /** Record a connection/protocol/backend error without discarding history. */
@@ -488,8 +518,30 @@ export function applyEvent(
       break;
     }
     case "session_list":
-    case "session_deleted":
-    case "command_result":
+      next.sessions = [...event.sessions];
+      next.sessionsLoading = false;
+      next.sessionsError = undefined;
+      break;
+    case "session_deleted": {
+      next.sessions = next.sessions.filter(
+        (session) => session.id !== event.sessionId,
+      );
+      if (next.sessionId === event.sessionId) next.sessionId = "";
+      break;
+    }
+    case "command_result": {
+      const result: CommandResult = {
+        id: `command:${sequence}:${event.name}`,
+        name: event.name,
+        success: event.success,
+        ...(event.output !== undefined ? { output: event.output } : {}),
+        ...(event.error !== undefined ? { error: event.error } : {}),
+        ...(event.exit !== undefined ? { exit: event.exit } : {}),
+        ...(event.clear !== undefined ? { clear: event.clear } : {}),
+      };
+      next.commandResults = [...next.commandResults, result].slice(-20);
+      break;
+    }
     case "shutdown_ack":
       // These surfaces are wired in later tasks (TASK-022+); they are
       // intentionally ignored by the message/theme reducer for now.

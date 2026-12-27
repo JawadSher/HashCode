@@ -118,6 +118,39 @@ describe("applyEvent", () => {
     expect(resolved.status).toBe("idle");
   });
 
+  it("stores session lists, command results, and session deletion", () => {
+    const listed = applyEvent(initialState, 0, {
+      type: "session_list",
+      sessions: [
+        { id: "s1", active: true, title: "One" },
+        { id: "s2", title: "Two" },
+      ],
+    });
+    expect(listed.sessions.map((session) => session.id)).toEqual(["s1", "s2"]);
+
+    const command = applyEvent(listed, 1, {
+      type: "command_result",
+      name: "help",
+      success: true,
+      output: "Commands",
+    });
+    expect(command.commandResults).toEqual([
+      {
+        id: "command:1:help",
+        name: "help",
+        success: true,
+        output: "Commands",
+      },
+    ]);
+
+    const deleted = applyEvent(command, 2, {
+      type: "session_deleted",
+      sessionId: "s2",
+      message: "deleted",
+    });
+    expect(deleted.sessions.map((session) => session.id)).toEqual(["s1"]);
+  });
+
   it("tracks tool activity lifecycle by stable ID in first-appearance order", () => {
     const started = applyEvent(initialState, 0, {
       type: "tool_start",

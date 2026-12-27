@@ -13,6 +13,8 @@ export type AppShellProps = {
   error?: ReactNode;
   /** Correlated approval region shown above interaction chrome (TASK-023). */
   approval?: ReactNode;
+  /** Command/session surfaces (TASK-024). */
+  commandSurface?: ReactNode;
   /** Primary content region (TASK-020 conversation or welcome state). */
   conversation?: ReactNode;
   /** Tool activity panel region above the composer (TASK-022). */
@@ -34,6 +36,7 @@ export function AppShellView({
   state,
   error,
   approval,
+  commandSurface,
   conversation,
   activity,
   loading,
@@ -62,6 +65,11 @@ export function AppShellView({
       {approval ? (
         <box id="approval-region" flexDirection="column" flexShrink={0} width="100%">
           {approval}
+        </box>
+      ) : null}
+      {commandSurface ? (
+        <box id="command-region" flexDirection="column" flexShrink={0} width="100%">
+          {commandSurface}
         </box>
       ) : null}
       <box
@@ -124,6 +132,7 @@ export function AppShell({
   state,
   error,
   approval,
+  commandSurface,
   conversation,
   activity,
   loading,
@@ -138,6 +147,7 @@ export function AppShell({
       state={state}
       error={error}
       approval={approval}
+      commandSurface={commandSurface}
       conversation={conversation}
       activity={activity}
       loading={loading}

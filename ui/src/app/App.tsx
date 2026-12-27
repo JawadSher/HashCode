@@ -6,6 +6,8 @@ import { LoadingIndicator } from "../components/Loading";
 import { StatusBar } from "../components/StatusBar";
 import { ToolActivityPanel } from "../components/ToolActivity";
 import { ApprovalPanel } from "../components/Approval";
+import { CommandFeedback, CommandPalette } from "../components/Commands";
+import { SessionManager } from "../components/Session";
 import type { ApprovalChoice } from "../protocol";
 import {
   initialState,
@@ -29,6 +31,15 @@ export type AppProps = {
   onCancel?: () => void;
   /** Placeholder hook for the TASK-024 command palette surface. */
   onCommandPalette?: () => void;
+  /** Invoke a slash command through the backend. */
+  onCommand?: (name: string, argument?: string) => void;
+  /** Session operations through backend callbacks. */
+  onListSessions?: () => void;
+  onNewSession?: () => void;
+  onResumeSession?: (sessionId: string) => void;
+  onDeleteSession?: (sessionId: string) => void;
+  sessionManagerOpen?: boolean;
+  onSessionManagerClose?: () => void;
   /** Override derived agent-busy state for the composer. */
   composerBusy?: boolean;
   /** Disable composer submission while the backend is not connected. */
@@ -46,6 +57,13 @@ export function App({
   onSubmit = noop,
   onCancel,
   onCommandPalette,
+  onCommand = noop,
+  onListSessions,
+  onNewSession = noop,
+  onResumeSession = noop,
+  onDeleteSession = noop,
+  sessionManagerOpen = false,
+  onSessionManagerClose,
   composerBusy,
   composerDisabled = false,
   onApprovalResponse = noop,
@@ -56,6 +74,7 @@ export function App({
   const resolvedApproval = selectResolvedApproval(state.approvalRequests);
   const visibleApproval = pendingApproval ?? resolvedApproval;
   const [dismissedErrorId, setDismissedErrorId] = useState<string | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const visibleError =
     latestError !== null && latestError.id !== dismissedErrorId
       ? latestError
@@ -82,6 +101,31 @@ export function App({
             />
           ) : undefined
         }
+        commandSurface={
+          commandPaletteOpen ? (
+            <CommandPalette
+              onInvoke={(name, argument) => {
+                onCommand(name, argument);
+                setCommandPaletteOpen(false);
+              }}
+              onClose={() => setCommandPaletteOpen(false)}
+            />
+          ) : sessionManagerOpen ? (
+            <SessionManager
+              sessions={state.sessions}
+              activeSessionId={state.sessionId}
+              loading={state.sessionsLoading}
+              error={state.sessionsError}
+              onNew={onNewSession}
+              onResume={onResumeSession}
+              onDelete={onDeleteSession}
+              onRefresh={onListSessions}
+              onClose={onSessionManagerClose}
+            />
+          ) : state.commandResults.length > 0 ? (
+            <CommandFeedback results={state.commandResults} />
+          ) : undefined
+        }
         conversation={<Conversation state={state} />}
         activity={
           state.toolActivities.length > 0 ? (
@@ -95,7 +139,10 @@ export function App({
             <Composer
               onSubmit={onSubmit}
               onCancel={onCancel}
-              onCommandPalette={onCommandPalette}
+              onCommandPalette={() => {
+                onCommandPalette?.();
+                setCommandPaletteOpen(true);
+              }}
               busy={busy}
               disabled={composerDisabled}
             />

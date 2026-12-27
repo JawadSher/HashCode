@@ -3,6 +3,24 @@
 Chronological record of completed tasks. Do not record a commit unless one was
 actually created and verified.
 
+## TASK-024 — Build session and slash-command UI surfaces
+
+- **Status:** DONE
+- **Completion date:** 2026-12-27
+- **Commit:** none (uncommitted working-tree changes)
+- **Implemented:** Added slash-command discovery/filter/palette/argument
+  parsing and command feedback, plus session list/loading/empty/error surfaces
+  and explicit two-step delete confirmation. Frontend state now stores session
+  lists, command results, session loading/error metadata and handles
+  `session_list`, `session_deleted`, and `command_result` events. Backend
+  command/session semantics remain Python-owned.
+- **Tests executed:**
+  - `cd ui; npm run typecheck` -> PASS
+  - `cd ui; npm test` -> PASS — 16 test files, 132 tests
+  - Existing Bun renderer/shell/composer/conversation/status smokes -> PASS
+- **Known limitations:** Transport/client wiring remains TASK-026.
+- **Next available task:** TASK-025 — Harden scrolling, resizing, and narrow-terminal behavior.
+
 ## TASK-023 — Build approval interface with correlated decisions and typed deletion confirmation
 
 - **Status:** DONE
