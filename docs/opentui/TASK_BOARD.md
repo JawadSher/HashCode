@@ -25,7 +25,7 @@ instruction.
 | TASK-015 | Add deterministic fake-LLM backend bridge integration tests | C | TASK-011, TASK-012, TASK-013, TASK-014 | DONE |
 | TASK-016 | Implement frontend transport client with JSONL framing and process lifecycle | D | TASK-003 | DONE |
 | TASK-017 | Expand frontend state and reducer for full agent lifecycle | D | TASK-003 | DONE |
-| TASK-018 | Implement frontend theme system and remove hardcoded colors | D | TASK-017 | IN_PROGRESS |
+| TASK-018 | Implement frontend theme system and remove hardcoded colors | D | TASK-017 | DONE |
 | TASK-019 | Build responsive OpenTUI application shell, header, and welcome screen | D | TASK-002, TASK-017, TASK-018 | TODO |
 | TASK-020 | Build conversation view and message components | E | TASK-017, TASK-019 | TODO |
 | TASK-021 | Build message composer and keyboard interactions | E | TASK-017, TASK-019 | TODO |

@@ -1,263 +1,293 @@
-// TASK-016: Frontend transport client with JSONL framing and process lifecycle
-// Launches/connects to the Python backend child process, parses JSONL stdout,
-// validates messages, writes sequenced frontend commands, and manages lifecycle.
+// TASK-016: Frontend transport client with JSONL framing and process lifecycle.
+// Launches the Python backend child process, parses JSONL stdout with partial
+// frame handling, validates messages, writes sequenced frontend commands, and
+// correlates approval responses back to the backend envelope that requested
+// them.
 
-import { BackendEvent, AppState, initialState, applyEvent } from './state';
-import { PROTOCOL_VERSION, validateBackendEvent, validateSequence } from './protocol';
-import { spawn, ChildProcess, ChildProcessExitCode, EventEmitter } from 'child_process';
-import type { readableStreamFromReadable } from 'stream';
+import { spawn, type ChildProcess } from "node:child_process";
+import {
+  decodeBackendEventLine,
+  encodeFrontendCommand,
+  validateBackendEvent,
+  type BackendEvent,
+  type FrontendCommand,
+} from "./protocol";
+import { applyEvent, initialState, type AppState } from "./state";
 
-const BACKEND_PATH = new URL('.').pathname + '../../hashcode'; // relative to ui/
-const STDIN_PIPE = 'pipe';
-const STDOUT_PIPE = 'pipe';
-const STDERR_PIPE = 'pipe';
-
-interface TransportOptions {
+export interface TransportOptions {
   onEvent?: (event: BackendEvent) => void;
   onStatusChange?: (status: string) => void;
   onError?: (error: Error) => void;
+  onStderr?: (text: string) => void;
+  /** Override the backend executable (TASK-026 supplies install-aware config). */
+  backendCommand?: string;
+  /** Override backend arguments; defaults to `python -m coding_agent.backend`. */
+  backendArgs?: readonly string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
 }
 
 export type { BackendEvent, AppState };
 
+const DEFAULT_BACKEND_COMMAND = "python";
+const DEFAULT_BACKEND_ARGS = ["-m", "coding_agent.backend"] as const;
+
 export class TransportClient {
   private process: ChildProcess | null = null;
-  private stdoutStream: NodeJS.ReadableStream | null = null;
-  private stdinStream: NodeJS.WritableStream | null = null;
+  private readonly options: TransportOptions;
   private readonly onEvent: ((event: BackendEvent) => void) | null;
   private readonly onStatusChange: ((status: string) => void) | null;
   private readonly onError: ((error: Error) => void) | null;
+  private readonly onStderr: ((text: string) => void) | null;
   private lastSequence = -1;
-  private stdoutBuffer = '';
+  private nextSequence = 0;
+  private stdoutBuffer = "";
   private connecting = false;
+  private stopping = false;
+  private state: AppState = initialState;
+  /** Maps backend approval payload ids to their protocol message ids. */
+  private readonly approvalMessageIds = new Map<string, string>();
 
-  constructor(options: TransportOptions) {
+  constructor(options: TransportOptions = {}) {
+    this.options = options;
     this.onEvent = options.onEvent ?? null;
-    this.onStatusChange = onStatusChange ?? null;
-    this.onError = onError ?? null;
+    this.onStatusChange = options.onStatusChange ?? null;
+    this.onError = options.onError ?? null;
+    this.onStderr = options.onStderr ?? null;
   }
 
   async start(): Promise<void> {
     if (this.connecting || this.process !== null) return;
     this.connecting = true;
+    this.stopping = false;
+    this.lastSequence = -1;
+    this.nextSequence = 0;
+    this.stdoutBuffer = "";
+    this.state = initialState;
+    this.approvalMessageIds.clear();
 
     try {
-      this.process = spawn(BACKEND_PATH, [], {
-        stdio: [STDIN_PIPE, STDOUT_PIPE, STDERR_PIPE],
-        env: { ...process.env, FORCE_COLOR: '0' },
-        windowsHideConsole: false,
+      const command =
+        this.options.backendCommand ??
+        process.env.HASHCODE_BACKEND_COMMAND ??
+        DEFAULT_BACKEND_COMMAND;
+      const args =
+        this.options.backendArgs !== undefined
+          ? [...this.options.backendArgs]
+          : [...DEFAULT_BACKEND_ARGS];
+      const child = spawn(command, args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        cwd: this.options.cwd,
+        env: {
+          ...process.env,
+          FORCE_COLOR: "0",
+          ...this.options.env,
+        },
+        windowsHide: true,
       });
+      this.process = child;
 
-      this.stdoutStream = this.process.stdout as NodeJS.ReadableStream;
-      this.stdinStream = this.process.stdin as NodeJS.WritableStream;
-
-      this.process.on('error', (err) => {
-        this.onError?.(err);
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string | Buffer) => {
+        this.onStdout(chunk.toString());
+      });
+      child.stdout?.on("end", () => {
+        this.flushStdoutRemainder();
+        this.onStatusChange?.("backend stdout closed");
+      });
+      child.stderr?.on("data", (chunk: string | Buffer) => {
+        this.onStderr?.(chunk.toString());
+      });
+      child.on("error", (error) => {
+        this.onError?.(error);
         this.connecting = false;
       });
-
-      this.process.on('exit', (code) => {
-        this.onStatusChange?.(process exited with code );
-        this.connecting = false;
+      child.on("exit", (code, signal) => {
+        const detail =
+          code !== null
+            ? `code ${code}`
+            : signal !== null
+              ? `signal ${signal}`
+              : "unknown reason";
+        this.onStatusChange?.(`backend exited (${detail})`);
+        if (!this.stopping && code !== 0) {
+          this.onError?.(new Error(`backend exited with ${detail}`));
+        }
         this.process = null;
-        this.stdoutStream = null;
-        this.stdinStream = null;
-      });
-
-      this.process.on('close', () => {
         this.connecting = false;
-        this.process = null;
-        this.stdoutStream = null;
-        this.stdinStream = null;
+        this.stopping = false;
       });
 
-      // Start reading stdout
-      this.readStdoutLoop();
-
-      this.onStatusChange?.('backend started');
-    } catch (err) {
-      this.onError?.(err as Error);
+      this.onStatusChange?.("backend started");
+    } catch (error) {
+      this.onError?.(toError(error));
       this.connecting = false;
+      this.process = null;
     }
   }
 
-  private readStdoutLoop(): void {
-    if (!this.stdoutStream) return;
-
-    this.stdoutStream.on('data', (chunk: Buffer) => {
-      const chunkStr = chunk.toString();
-      this.stdoutBuffer += chunkStr;
-      this.processMessages();
-
-      // Continue reading as long as there's data
-      if (!this.stdoutStream.destroyed) {
-        // The stream will emit 'data' events as long as data is available
-      }
-    });
-
-    this.stdoutStream.on('end', () => {
-      this.onStatusChange?.('backend stdout closed');
-      this.process?.kill();
-    });
+  private onStdout(chunk: string): void {
+    this.stdoutBuffer += chunk;
+    this.processCompleteLines();
   }
 
-  private processMessages(): void {
-    while (this.stdoutBuffer.length > 0) {
-      const newlineIdx = this.stdoutBuffer.indexOf('\n');
-      if (newlineIdx === -1) break; // incomplete line, wait for more data
-
-      const line = this.stdoutBuffer.substring(0, newlineIdx).trim();
-      this.stdoutBuffer = this.stdoutBuffer.substring(newlineIdx + 1);
-
-      if (!line) continue; // skip empty lines
-
-      try {
-        const parsed = JSON.parse(line);
-        if (!parsed.version || parsed.version !== PROTOCOL_VERSION) {
-          this.onError?.(new Error(invalid protocol version: ));
-          continue;
-        }
-
-        // Validate sequence
-        const seqValidation = validateSequence(parsed.sequence, this.lastSequence);
-        if (seqValidation instanceof Error) {
-          this.onError?.seqValidation;
-          continue;
-        }
-        this.lastSequence = parsed.sequence;
-
-        // Validate the backend event
-        const validation = validateBackendEvent(parsed.payload);
-        if (validation instanceof Error) {
-          this.onError?.(validation);
-          continue;
-        }
-
-        const event: BackendEvent = validation.payload;
-        this.lastSequence = event.id ? this.lastSequence : this.lastSequence; // use event id tracking if needed
-        this.onEvent?.(event);
-      } catch (e) {
-        this.onError?.(e instanceof Error ? e : new Error(ailed to parse JSONL line: ));
-      }
+  private processCompleteLines(): void {
+    let newlineIndex = this.stdoutBuffer.indexOf("\n");
+    while (newlineIndex !== -1) {
+      const line = this.stdoutBuffer.slice(0, newlineIndex).trim();
+      this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+      if (line.length > 0) this.processLine(line);
+      newlineIndex = this.stdoutBuffer.indexOf("\n");
     }
+  }
+
+  private flushStdoutRemainder(): void {
+    const remainder = this.stdoutBuffer.trim();
+    this.stdoutBuffer = "";
+    if (remainder.length > 0) this.processLine(remainder);
+  }
+
+  private processLine(line: string): void {
+    const envelope = decodeBackendEventLine(line, {
+      lastSequence: this.lastSequence,
+    });
+    if (!envelope) {
+      this.onError?.(
+        new Error(
+          `invalid or out-of-order backend protocol frame (last sequence ${this.lastSequence})`,
+        ),
+      );
+      return;
+    }
+
+    // decodeBackendEventLine validates the payload, but validate again to keep
+    // the narrowing explicit for TypeScript and any future decoder changes.
+    const validation = validateBackendEvent(envelope.payload);
+    if (!validation.ok) {
+      this.onError?.(new Error(validation.error));
+      return;
+    }
+
+    this.lastSequence = envelope.sequence;
+    const event = validation.value;
+    if (event.type === "approval_required") {
+      this.approvalMessageIds.set(event.id, envelope.messageId);
+    } else if (event.type === "approval_resolved") {
+      this.approvalMessageIds.delete(event.id);
+    }
+    this.state = applyEvent(this.state, envelope.sequence, event);
+    this.onEvent?.(event);
+  }
+
+  private writeCommand(payload: FrontendCommand, correlationId?: string): string {
+    const stdin = this.process?.stdin;
+    if (!stdin || stdin.destroyed || !stdin.writable) {
+      throw new Error("backend is not connected");
+    }
+    const sequence = this.nextSequence;
+    const messageId = `frontend-${sequence}-${payload.type}`;
+    const line = encodeFrontendCommand(
+      sequence,
+      payload,
+      correlationId === undefined
+        ? { messageId }
+        : { messageId, correlationId },
+    );
+    stdin.write(line, "utf8");
+    this.nextSequence += 1;
+    return messageId;
   }
 
   async sendMessage(text: string): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'send_message',
-      payload: { text },
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
+    this.writeCommand({ type: "send_message", text });
   }
 
-  async sendApprovalResponse(approvalId: string, choice: 'once' | 'session' | 'reject', confirmation?: string, reason?: string): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'approval_response',
-      payload: { id: approvalId, choice, confirmation, reason },
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
+  async sendApprovalResponse(
+    approvalId: string,
+    choice: "once" | "session" | "reject",
+    confirmation?: string,
+    reason?: string,
+  ): Promise<void> {
+    const correlationId = this.approvalMessageIds.get(approvalId);
+    if (!correlationId) {
+      throw new Error(`unknown approval request '${approvalId}'`);
+    }
+    this.writeCommand(
+      {
+        type: "approval_response",
+        id: approvalId,
+        choice,
+        ...(confirmation === undefined ? {} : { confirmation }),
+        ...(reason === undefined ? {} : { reason }),
+      },
+      correlationId,
+    );
   }
 
   async sendCancel(reason?: string): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'cancel',
-      payload: { reason },
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
+    this.writeCommand({
+      type: "cancel",
+      ...(reason === undefined ? {} : { reason }),
+    });
   }
 
-  async sendCommand(name: string, argument: string = ''): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'command',
-      payload: { name, argument },
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
+  async sendCommand(name: string, argument = ""): Promise<void> {
+    this.writeCommand({
+      type: "command",
+      name,
+      ...(argument.length > 0 ? { argument } : {}),
+    });
   }
 
   async sendListSessions(): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'list_sessions',
-      payload: {},
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
+    this.writeCommand({ type: "list_sessions" });
   }
 
   async sendNewSession(): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'new_session',
-      payload: {},
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
+    this.writeCommand({ type: "new_session" });
   }
 
   async sendResumeSession(sessionId: string): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'resume_session',
-      payload: { sessionId },
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
+    this.writeCommand({ type: "resume_session", sessionId });
   }
 
   async sendDeleteSession(sessionId: string): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'delete_session',
-      payload: { sessionId },
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
+    this.writeCommand({ type: "delete_session", sessionId });
   }
 
   async sendShutdown(reason?: string): Promise<void> {
-    if (!this.stdinStream) throw new Error('backend not connected');
-    const command: FrontendCommand = {
-      type: 'shutdown',
-      payload: { reason },
-    };
-    this.stdinStream.write(JSON.stringify(command) + '\n');
-    // Don't close stdin immediately - let the backend acknowledge with shutdown_ack
+    try {
+      this.writeCommand({
+        type: "shutdown",
+        ...(reason === undefined ? {} : { reason }),
+      });
+    } catch (error) {
+      this.onError?.(toError(error));
+    }
   }
 
   async shutdown(): Promise<void> {
+    this.stopping = true;
     await this.sendShutdown();
-    if (this.stdinStream) {
-      this.stdinStream.end();
-    }
+    this.process?.stdin?.end();
     this.process?.kill();
   }
 
   getState(): AppState {
-    return {
-      messages: [], // messages are tracked via onEvent
-      status: 'idle',
-      detail: 'Not connected',
-      sessionId: '',
-      cwd: '',
-      model: '',
-      provider: '',
-      mode: 'build',
-      lastSequence: this.lastSequence,
-    };
+    return this.state;
   }
 
   stop(): void {
-    if (this.process) {
-      this.process.kill();
-      this.process = null;
-    }
-    if (this.stdoutStream) {
-      this.stdoutStream.destroy();
-      this.stdoutStream = null;
-    }
-    if (this.stdinStream) {
-      this.stdinStream.destroy();
-      this.stdinStream = null;
-    }
+    this.stopping = true;
+    this.process?.stdin?.destroy();
+    this.process?.kill();
+    this.process = null;
+    this.connecting = false;
+    this.stdoutBuffer = "";
   }
+}
+
+function toError(value: unknown): Error {
+  return value instanceof Error ? value : new Error(String(value));
 }

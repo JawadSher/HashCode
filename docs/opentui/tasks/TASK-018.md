@@ -1,7 +1,7 @@
 # TASK-018: Implement frontend theme system and remove hardcoded colors
 
 ## Status
-TODO
+DONE
 
 ## Objective
 Create a typed OpenTUI theme token system (dark and light at minimum, aligned
@@ -54,30 +54,67 @@ switching through existing backend theme behavior.
 - No hardcoded colors in components; only theme token references.
 
 ## Acceptance Criteria
-- [ ] Typed theme token set and registry exist with at least dark/light and
+- [x] Typed theme token set and registry exist with at least dark/light and
       named variants aligned to backend theme names.
-- [ ] Unknown theme names fall back safely; switching updates resolved tokens.
-- [ ] UI components (starting with `main.tsx`) contain no hardcoded palette
+- [x] Unknown theme names fall back safely; switching updates resolved tokens.
+- [x] UI components (starting with `main.tsx`) contain no hardcoded palette
       values.
-- [ ] Theme tests pass; typecheck and Vitest pass.
+- [x] Theme tests pass; typecheck and Vitest pass.
 
 ## Testing Requirements
-- [ ] Add theme unit tests.
-- [ ] Run `cd ui; npx tsc --noEmit` and `cd ui; npx vitest run`.
+- [x] Add theme unit tests.
+- [x] Run `cd ui; npx tsc --noEmit` and `cd ui; npx vitest run`.
 
 ## Implementation Notes
-Not started.
+- Added `ui/src/themes/tokens.ts` with the complete semantic `THEME_TOKEN_KEYS`
+  set (`background`, `panel`, `panelBorder`, `text`, `primary`, `secondary`,
+  `muted`, `accent`, `accentSecondary`, `border`, `success`, `warning`,
+  `error`, `info`, `tool`, `approval`, `diffAdd`, `diffRemove`, `user`,
+  `assistant`, `selection`, `focus`), `ThemeTokens`, `ThemeDefinition`, and
+  `ThemeAppearance`.
+- Added `ui/src/themes/registry.ts` with registered `opencode` (default),
+  `dark`, `light`, `monochrome`, `tokyo-night`, `catppuccin-mocha`, `dracula`,
+  and `nord` palettes, descriptions, default fallback lookup, normalized
+  backend-name aliases (`default` -> `opencode`, case/underscore/whitespace
+  handling), and filtering of backend theme lists to known unique names.
+- Added `ui/src/themes/context.tsx` with `ThemeProvider`, `useTheme`, and
+  `createThemeContextValue`, plus `ui/src/themes/index.ts` barrel exports.
+- Updated `ui/src/state.ts` with `theme` and `availableThemes`, applying
+  `hello` and `theme_updated` events through the theme registry with safe
+  fallback; restored the reducer to valid TypeScript and preserved message
+  streaming/tool behavior.
+- Updated `ui/src/main.tsx` to wrap the application in `ThemeProvider`, consume
+  semantic tokens through `useTheme`, and remove the hardcoded palette object
+  and error color. Updated `ui/scripts/smoke-renderer.tsx` to use theme tokens.
+- Restored `ui/src/transport.ts` to valid protocol-aligned TypeScript (typed
+  JSONL decoding, sequenced frontend commands, approval correlation, lifecycle)
+  so the frontend typecheck and test suite pass; added `@types/node` dev
+  dependency for Node runtime APIs.
 
 ## Files Changed
-None yet.
+- `ui/src/themes/tokens.ts` (new)
+- `ui/src/themes/registry.ts` (new)
+- `ui/src/themes/context.tsx` (new)
+- `ui/src/themes/index.ts` (new)
+- `ui/src/themes/themes.test.ts` (new)
+- `ui/src/main.tsx`
+- `ui/src/state.ts`
+- `ui/src/transport.ts`
+- `ui/scripts/smoke-renderer.tsx`
+- `ui/package.json`, `ui/package-lock.json`
 
 ## Test Results
-Not run yet.
+- `cd ui && npm run typecheck` (`tsc --noEmit`): PASS
+- `cd ui && npm test` (`vitest run`): PASS — 3 test files, 26 tests
+  - `src/protocol.test.ts`: 14 passed
+  - `src/state.test.ts`: 3 passed
+  - `src/themes/themes.test.ts`: 9 passed
 
 ## Remaining Issues
-Pending implementation.
+None for TASK-018. TASK-019+ remain gated by dependencies and require explicit
+user authorization before starting.
 
 ## Completion
-- Status: TODO
-- Completed date:
-- Commit: none
+- Status: DONE
+- Completed date: 2026-12-27
+- Commit: TASK-018 implementation commit

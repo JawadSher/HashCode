@@ -8,12 +8,14 @@
  * native frame without taking over the host terminal or requiring a TTY.
  */
 import { testRender } from "@opentui/react/test-utils";
+import { DEFAULT_THEME_NAME, getThemeTokens } from "../src/themes";
 
 function SmokeApp() {
+  const tokens = getThemeTokens(DEFAULT_THEME_NAME);
   return (
     <box flexDirection="column" width="100%" height="100%">
-      <text fg="#E5E5E5">HashCode OpenTUI renderer smoke</text>
-      <text fg="#3B82F6">ready</text>
+      <text fg={tokens.text}>HashCode OpenTUI renderer smoke</text>
+      <text fg={tokens.accent}>ready</text>
     </box>
   );
 }
