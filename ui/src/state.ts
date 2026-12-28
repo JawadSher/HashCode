@@ -101,6 +101,8 @@ export type AppState = {
   sessionsLoading: boolean;
   sessionsError?: string;
   commandResults: CommandResult[];
+  /** True once the backend reports an explicit `command_result.exit` signal. */
+  exitRequested: boolean;
   sessionId: string;
   cwd: string;
   model: string;
@@ -146,6 +148,7 @@ export const initialState: AppState = {
   sessions: [],
   sessionsLoading: false,
   commandResults: [],
+  exitRequested: false,
   sessionId: "",
   cwd: "",
   model: "",
@@ -540,6 +543,7 @@ export function applyEvent(
         ...(event.clear !== undefined ? { clear: event.clear } : {}),
       };
       next.commandResults = [...next.commandResults, result].slice(-20);
+      if (event.exit === true) next.exitRequested = true;
       break;
     }
     case "shutdown_ack":

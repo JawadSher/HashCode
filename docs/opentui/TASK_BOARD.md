@@ -41,3 +41,21 @@ instruction.
 | TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | TODO |
 
 TASK-028 remains BLOCKED. The installed wheel now installs from the trusted uv cache and launches outside the checkout with backend connection; the installed backend protocol shutdown test exits cleanly. Interactive UI graceful exit automation and the prior full-suite network-dependent installer test remain unresolved. TASK-029 remains TODO.
+
+TASK-028 remains BLOCKED pending genuine Windows Terminal `/exit` evidence. Code inspection shows the frontend does not consume `command_result.exit` to exit the renderer, while transport shutdown kills the child immediately after sending shutdown. See `docs/opentui/tasks/TASK-028.md` for the manual procedure and exact trace. TASK-029 remains TODO.
+
+2026-12-28 update: Bug A (`command_result.exit` -> idempotent shutdown lifecycle
+that shuts down the backend before destroying/awaiting the renderer) and Bug B
+(graceful transport shutdown with correlated `shutdown_ack`, child-exit wait,
+bounded fallback kill, and cleanup) are implemented in `ui/` and mirrored to
+the packaged `src/coding_agent/opentui_ui` snapshot. The blocking interactive
+stdin read issue in `JsonlReader.read_stream()` was fixed and regression-tested.
+Actual verification: frontend typecheck PASS; Vitest 21 files/153 tests PASS;
+Bun renderer/smokes PASS; targeted Python 146 tests PASS; packaging/downloader
+15 tests PASS; full Python suite 707 tests PASS (2 skipped); wheel rebuilt and
+reinstalled; source and installed-wheel probes completed `/exit` with
+correlated `shutdown_ack`, backend exit 0, one renderer teardown, and cleared
+handles. TASK-028 remains **BLOCKED** only for genuine Windows Terminal manual
+`/exit` verification (and Windows ARM64 remains unverified). TASK-029, TASK-030,
+and TASK-031 remain TODO; see `tasks/TASK-028.md` for the manual procedure and
+remaining startup-input-race limitation.

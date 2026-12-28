@@ -90,6 +90,125 @@ def _response_socket(response: object) -> socket.socket | None:
     return None
 
 
+def _header_value(headers: object, name: str) -> str | None:
+    if headers is None:
+        return None
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        value = getter(name)
+        if value is not None:
+            return value
+        value = getter(name.lower())
+        if value is not None:
+            return value
+    items = getattr(headers, "items", None)
+    if callable(items):
+        expected = name.lower()
+        try:
+            for key, value in items():
+                if str(key).lower() == expected:
+                    return value
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _content_length(headers: object) -> int | None:
+    raw = _header_value(headers, "Content-Length")
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _parse_content_range(value: str | None) -> tuple[int | None, int | None]:
+    """Return ``(start, total)`` from a Content-Range header."""
+    if not value:
+        return None, None
+    parts = str(value).strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bytes":
+        return None, None
+    range_part, separator, total_part = parts[1].partition("/")
+    if not separator:
+        return None, None
+    total = int(total_part.strip()) if total_part.strip().isdigit() else None
+    start = None
+    if range_part.strip() != "*":
+        start_text = range_part.split("-", 1)[0].strip()
+        if start_text.isdigit():
+            start = int(start_text)
+    return start, total
+
+
+def _response_status(response: object) -> int | None:
+    status = getattr(response, "status", None)
+    if isinstance(status, int):
+        return status
+    getcode = getattr(response, "getcode", None)
+    if callable(getcode):
+        code = getcode()
+        if isinstance(code, int):
+            return code
+    return None
+
+
+def _part_path(destination: Path) -> Path:
+    return destination.with_name(destination.name + ".part")
+
+
+def _verify_and_promote(
+    part: Path,
+    destination: Path,
+    expected_sha256: str,
+    downloaded: int,
+) -> int:
+    """Validate a completed part file and atomically replace destination."""
+    if expected_sha256:
+        actual_hash = _sha256(part)
+        if actual_hash != expected_sha256:
+            part.unlink(missing_ok=True)
+            raise ValueError(
+                f"SHA256 mismatch (expected {expected_sha256}, got {actual_hash})"
+            )
+    os.replace(part, destination)
+    return downloaded
+
+
+def _resolve_unsatisfied_range(
+    part: Path,
+    destination: Path,
+    expected_sha256: str,
+    known_size: int | None,
+    content_range: str | None,
+) -> tuple[int | None, ValueError | None]:
+    """Handle HTTP 416: finalize a complete part, else discard it for restart."""
+    offset = part.stat().st_size if part.is_file() else 0
+    _start, header_total = _parse_content_range(content_range)
+    target_size = header_total if header_total is not None else known_size
+    if offset > 0:
+        try:
+            if target_size is not None:
+                if offset == target_size:
+                    return (
+                        _verify_and_promote(
+                            part, destination, expected_sha256, offset
+                        ),
+                        None,
+                    )
+            elif expected_sha256 and _sha256(part) == expected_sha256:
+                os.replace(part, destination)
+                return offset, None
+        except ValueError as error:
+            return None, error
+        except OSError:
+            pass
+    part.unlink(missing_ok=True)
+    return None, None
+
+
 def _download_asset(
     url: str,
     destination: Path,
@@ -101,37 +220,115 @@ def _download_asset(
     retries: int = DOWNLOAD_RETRIES,
     progress: object | None = None,
 ) -> int:
-    """Stream, validate, and atomically promote one downloaded asset."""
+    """Stream, validate, and atomically promote one downloaded asset.
+
+    Partial bytes are kept in ``<destination>.part`` across retries and across
+    launcher invocations so a subsequent attempt can continue with a byte-range
+    request instead of starting over.
+    """
     started = time.monotonic()
     destination.parent.mkdir(parents=True, exist_ok=True)
+    part = _part_path(destination)
     last_error: BaseException | None = None
+    final_host = urllib.parse.urlparse(url).hostname or "unknown"
 
-    for attempt in range(retries + 1):
-        temporary: Path | None = None
-        downloaded = 0
-        final_host = "unknown"
+    # Reuse an already complete and verified archive without touching the
+    # network. A corrupt existing archive is removed before downloading a fresh
+    # copy.
+    if destination.is_file():
         try:
-            remaining = deadline - (time.monotonic() - started)
-            if remaining <= 0:
-                raise TimeoutError("overall download deadline exceeded")
-            descriptor, name = tempfile.mkstemp(
-                prefix=f".{destination.name}.", suffix=".part", dir=destination.parent
-            )
-            os.close(descriptor)
-            temporary = Path(name)
-            request = urllib.request.Request(url, headers={"User-Agent": "HashCode/1"})
+            if not expected_sha256 or _sha256(destination) == expected_sha256:
+                part.unlink(missing_ok=True)
+                return destination.stat().st_size
+        except OSError:
+            pass
+        destination.unlink(missing_ok=True)
+
+    expected_size: int | None = None
+    downloaded = part.stat().st_size if part.is_file() else 0
+    attempt = 0
+
+    while True:
+        if attempt > 0:
+            backoff = min(0.5 * (2 ** (attempt - 1)), 4.0)
+            if time.monotonic() - started + backoff >= deadline:
+                break
+            time.sleep(backoff)
+
+        remaining = deadline - (time.monotonic() - started)
+        if remaining <= 0:
+            if last_error is None:
+                last_error = TimeoutError("overall download deadline exceeded")
+            break
+
+        resume_offset = part.stat().st_size if part.is_file() else 0
+        downloaded = resume_offset
+        headers = {"User-Agent": "HashCode/1"}
+        if resume_offset > 0:
+            headers["Range"] = f"bytes={resume_offset}-"
+        request = urllib.request.Request(url, headers=headers)
+        try:
             with urllib.request.urlopen(
                 request, timeout=min(connect_timeout, remaining)
             ) as response:
                 final_url = response.geturl()
                 final_host = urllib.parse.urlparse(final_url).hostname or "unknown"
-                content_length_header = response.headers.get("Content-Length")
-                expected_size = int(content_length_header) if content_length_header else None
+                status = _response_status(response)
+                response_headers = getattr(response, "headers", None)
+                content_range = _header_value(response_headers, "Content-Range")
+
+                if status == 416:
+                    completed, mismatch = _resolve_unsatisfied_range(
+                        part,
+                        destination,
+                        expected_sha256,
+                        expected_size,
+                        content_range,
+                    )
+                    if completed is not None:
+                        return completed
+                    if mismatch is not None:
+                        last_error = mismatch
+                        break
+                    last_error = urllib.error.HTTPError(
+                        final_url,
+                        416,
+                        "Range Not Satisfiable",
+                        response_headers,
+                        None,
+                    )
+                    if attempt >= retries:
+                        break
+                    attempt += 1
+                    continue
+
+                content_length = _content_length(response_headers)
+                if status == 206:
+                    range_start, range_total = _parse_content_range(content_range)
+                    if range_start is not None and range_start != resume_offset:
+                        part.unlink(missing_ok=True)
+                        raise http.client.HTTPException(
+                            f"unexpected Content-Range start {range_start}, "
+                            f"expected {resume_offset}"
+                        )
+                    if range_total is not None:
+                        expected_size = range_total
+                    elif content_length is not None:
+                        expected_size = resume_offset + content_length
+                    mode = "ab" if resume_offset > 0 else "wb"
+                    downloaded = resume_offset
+                else:
+                    # 200 OK (or another full-content response) means the
+                    # server ignored Range; truncate so a stale prefix can
+                    # never corrupt the downloaded archive.
+                    expected_size = content_length
+                    mode = "wb"
+                    downloaded = 0
+
                 sock = _response_socket(response)
                 if sock is not None:
                     sock.settimeout(min(read_timeout, remaining))
-                digest = hashlib.sha256()
-                with temporary.open("wb") as output:
+                with part.open(mode) as output:
                     while True:
                         elapsed = time.monotonic() - started
                         remaining = deadline - elapsed
@@ -149,48 +346,77 @@ def _download_asset(
                         if not chunk:
                             break
                         output.write(chunk)
-                        digest.update(chunk)
+                        output.flush()
                         downloaded += len(chunk)
                         if callable(progress):
                             progress(downloaded, expected_size, elapsed)
                     output.flush()
                     os.fsync(output.fileno())
                 if expected_size is not None and downloaded != expected_size:
-                    raise http.client.IncompleteRead(b"", max(0, expected_size - downloaded))
-                actual_hash = digest.hexdigest()
-                if actual_hash != expected_sha256:
-                    raise ValueError(
-                        f"SHA256 mismatch (expected {expected_sha256}, got {actual_hash})"
+                    raise http.client.IncompleteRead(
+                        b"", max(0, expected_size - downloaded)
                     )
-            os.replace(temporary, destination)
-            return downloaded
+                return _verify_and_promote(
+                    part, destination, expected_sha256, downloaded
+                )
         except urllib.error.HTTPError as error:
             final_host = urllib.parse.urlparse(error.geturl()).hostname or final_host
-            last_error = error
+            status_code = error.code
+            error_headers = getattr(error, "headers", None) or getattr(
+                error, "hdrs", None
+            )
+            content_range = _header_value(error_headers, "Content-Range")
             error.close()
-            if error.code < 500 or attempt >= retries:
-                break
+            if status_code == 416:
+                completed, mismatch = _resolve_unsatisfied_range(
+                    part,
+                    destination,
+                    expected_sha256,
+                    expected_size,
+                    content_range,
+                )
+                if completed is not None:
+                    return completed
+                if mismatch is not None:
+                    last_error = mismatch
+                    break
+                last_error = error
+                if attempt >= retries:
+                    break
+                attempt += 1
+                continue
+            last_error = error
+            if status_code in (408, 429) or status_code >= 500:
+                if attempt >= retries:
+                    break
+                attempt += 1
+                continue
+            break
         except ValueError as error:
             last_error = error
             if "SHA256 mismatch" in str(error) or attempt >= retries:
                 break
+            attempt += 1
+            continue
         except (OSError, TimeoutError, http.client.HTTPException) as error:
+            # Keep the .part file so the next retry/invocation can resume.
             last_error = error
             if attempt >= retries:
                 break
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-
-        backoff = min(0.5 * (2**attempt), 4.0)
-        if time.monotonic() - started + backoff >= deadline:
-            break
-        time.sleep(backoff)
+            attempt += 1
+            continue
 
     elapsed = time.monotonic() - started
+    try:
+        downloaded = part.stat().st_size if part.is_file() else 0
+    except OSError:
+        pass
     if isinstance(last_error, urllib.error.HTTPError):
         category = f"HTTP {last_error.code}"
-    elif isinstance(last_error, (TimeoutError, socket.timeout)):
+    elif isinstance(last_error, (TimeoutError, socket.timeout)) or (
+        isinstance(last_error, urllib.error.URLError)
+        and isinstance(last_error.reason, (TimeoutError, socket.timeout))
+    ):
         category = "timeout"
     elif isinstance(last_error, ValueError) and "SHA256 mismatch" in str(last_error):
         category = "integrity verification"
@@ -200,10 +426,16 @@ def _download_asset(
         category = "network or filesystem error"
     else:
         category = "download error"
+    partial_hint = (
+        f" Partial data was saved to {part}; rerun to resume."
+        if downloaded > 0
+        else ""
+    )
+    error_detail = f" {last_error}." if last_error is not None else ""
     raise RuntimeError(
         f"Failed downloading {url} (final host: {final_host}; {category}; "
-        f"elapsed: {elapsed:.1f}s; downloaded: {downloaded} bytes). "
-        "Check network/firewall or proxy access, then retry."
+        f"elapsed: {elapsed:.1f}s; downloaded: {downloaded} bytes).{partial_hint}"
+        f"{error_detail} Check network/firewall or proxy access, then retry."
     ) from last_error
 
 
@@ -280,55 +512,65 @@ def _ensure_bun_locked(cache_root: Path, architecture: str) -> Path:
         ):
             return bun
 
-    fd, temp_name = tempfile.mkstemp(suffix=".zip", dir=cache_root)
-    os.close(fd)
-    archive = Path(temp_name)
+    archive = cache_root / asset
     url = f"https://github.com/oven-sh/bun/releases/download/bun-v{BUN_VERSION}/{asset}"
-    try:
-        print(f"Downloading pinned Bun {BUN_VERSION} for Windows {architecture}...", file=sys.stderr)
+    archive_verified = False
+    if archive.is_file():
+        try:
+            archive_verified = _sha256(archive) == expected_hash
+        except OSError:
+            archive_verified = False
+    if archive_verified:
+        print(
+            f"Using verified cached Bun {BUN_VERSION} for Windows {architecture}...",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"Downloading pinned Bun {BUN_VERSION} for Windows {architecture}...",
+            file=sys.stderr,
+        )
         _download_asset(url, archive, expected_hash, progress=lambda n, total, elapsed: print(
             f"\rDownloaded {n} bytes"
             + (f" / {total} ({n * 100 // total}%)" if total else "")
             + f" in {elapsed:.1f}s", end="", file=sys.stderr, flush=True
         ))
         print(file=sys.stderr)
-        staged_dir = Path(tempfile.mkdtemp(prefix=f".bun-{BUN_VERSION}-", dir=cache_root))
-        try:
-            with zipfile.ZipFile(archive) as package:
-                package.extractall(staged_dir)
-            candidates = list(staged_dir.rglob("bun.exe"))
-            if len(candidates) != 1:
-                raise RuntimeError("Verified Bun archive did not contain exactly one bun.exe")
-            extracted = candidates[0]
-            version = subprocess.run(
-                [str(extracted), "--version"], capture_output=True, text=True,
-                timeout=10, check=False,
+    staged_dir = Path(tempfile.mkdtemp(prefix=f".bun-{BUN_VERSION}-", dir=cache_root))
+    try:
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(staged_dir)
+        candidates = list(staged_dir.rglob("bun.exe"))
+        if len(candidates) != 1:
+            raise RuntimeError("Verified Bun archive did not contain exactly one bun.exe")
+        extracted = candidates[0]
+        version = subprocess.run(
+            [str(extracted), "--version"], capture_output=True, text=True,
+            timeout=10, check=False,
+        )
+        if version.returncode != 0 or version.stdout.strip() != BUN_VERSION:
+            raise RuntimeError(
+                f"Staged Bun reported '{version.stdout.strip()}', expected {BUN_VERSION}"
             )
-            if version.returncode != 0 or version.stdout.strip() != BUN_VERSION:
-                raise RuntimeError(
-                    f"Staged Bun reported '{version.stdout.strip()}', expected {BUN_VERSION}"
-                )
-            staged_bun = staged_dir / "bun.exe"
-            if extracted != staged_bun:
-                shutil.copy2(extracted, staged_bun)
-            backup = cache_root / f".bun-backup-{BUN_VERSION}-{architecture}"
-            if install_dir.exists():
-                if backup.exists():
-                    shutil.rmtree(backup)
-                os.replace(install_dir, backup)
-            try:
-                os.replace(staged_dir, install_dir)
-            except BaseException:
-                if backup.exists() and not install_dir.exists():
-                    os.replace(backup, install_dir)
-                raise
+        staged_bun = staged_dir / "bun.exe"
+        if extracted != staged_bun:
+            shutil.copy2(extracted, staged_bun)
+        backup = cache_root / f".bun-backup-{BUN_VERSION}-{architecture}"
+        if install_dir.exists():
             if backup.exists():
                 shutil.rmtree(backup)
-        finally:
-            if staged_dir.exists():
-                shutil.rmtree(staged_dir, ignore_errors=True)
+            os.replace(install_dir, backup)
+        try:
+            os.replace(staged_dir, install_dir)
+        except BaseException:
+            if backup.exists() and not install_dir.exists():
+                os.replace(backup, install_dir)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup)
     finally:
-        archive.unlink(missing_ok=True)
+        if staged_dir.exists():
+            shutil.rmtree(staged_dir, ignore_errors=True)
 
     version = subprocess.run(
         [str(bun), "--version"],

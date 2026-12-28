@@ -32,7 +32,7 @@ describe("TASK-026 backend actions", () => {
     await actions.resumeSession("s1");
     await actions.deleteSession("s2");
     await actions.sendCancel("stop");
-    await actions.shutdown();
+    await actions.shutdown("exit command");
 
     expect(transport.sendMessage).toHaveBeenCalledWith("hello");
     expect(transport.sendCommand).toHaveBeenCalledWith("theme", "opencode");
@@ -46,6 +46,6 @@ describe("TASK-026 backend actions", () => {
     expect(transport.sendResumeSession).toHaveBeenCalledWith("s1");
     expect(transport.sendDeleteSession).toHaveBeenCalledWith("s2");
     expect(transport.sendCancel).toHaveBeenCalledWith("stop");
-    expect(transport.shutdown).toHaveBeenCalled();
+    expect(transport.shutdown).toHaveBeenCalledWith("exit command");
   });
 });

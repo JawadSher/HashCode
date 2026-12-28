@@ -372,12 +372,23 @@ class JsonlReader:
         chunk_size: int = 4096,
         **kwargs: Any,
     ) -> Iterator[dict[str, Any]]:
-        """Incrementally yield valid frames from a text or binary stream."""
+        """Incrementally yield valid frames from a text or binary stream.
+
+        Read by line up to ``chunk_size`` rather than issuing a single
+        ``read(chunk_size)``. Buffered text streams (notably ``sys.stdin`` on
+        Windows pipes) otherwise wait for the full chunk or EOF before
+        returning a short interactive frame such as ``send_message`` or
+        ``shutdown``.
+        """
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         reader = cls(**kwargs)
+        read_chunk = getattr(stream, "readline", None)
         while True:
-            chunk = stream.read(chunk_size)
+            if callable(read_chunk):
+                chunk = read_chunk(chunk_size)
+            else:
+                chunk = stream.read(chunk_size)
             if not chunk:
                 break
             for envelope in reader.feed(chunk):

@@ -96,9 +96,39 @@ TASK-029, TASK-030, or TASK-031.
 ## Next available task
 
 TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
-is BLOCKED pending automated graceful exit verification for the interactive
-installed-wheel UI. The wheel now installs with all 56 dependencies from the
-trusted uv cache and launches outside the checkout with backend connection;
-the installed backend protocol shutdown/ack path exits cleanly. The UI stayed
-interactive under available terminal automation and required test-process
-termination. Windows ARM64 remains unverified.
+is BLOCKED pending genuine Windows Terminal `/exit` verification and lifecycle
+handling. The installed wheel launches outside the checkout and the backend
+protocol shutdown/ack path exits cleanly, but code inspection found no frontend
+handler for `command_result.exit`; transport shutdown also kills the child
+immediately after writing its shutdown request. This session cannot control
+Windows Terminal: the available PTY is not genuine Terminal input, and the
+computer-use skill forbids terminal-app automation. See TASK-028.md for the
+manual procedure. Windows ARM64 remains unverified.
+
+### 2026-12-28 lifecycle update
+
+Bug A and Bug B are now implemented and verified by automated tests and
+non-Windows-Terminal integration probes: `command_result.exit` sets an
+idempotent frontend exit signal, `createShutdownLifecycle` shuts down the
+backend before unmounting/destroying the renderer and awaiting
+`renderer.closed`, and `TransportClient.shutdown()` sends the existing
+`shutdown` frame, waits for a correlation-matched `shutdown_ack` and child
+exit within a bounded timeout, then uses controlled fallback termination and
+cleans up listeners/waiters. A blocking `JsonlReader.read_stream()` bug that
+prevented short interactive frames such as `/exit` from arriving was also
+fixed; the packaged `opentui_ui` snapshot was synchronized with `ui/`.
+
+Actual results: frontend typecheck PASS; Vitest PASS (21 files, 153 tests);
+Bun renderer/smokes PASS; targeted Python PASS (146 tests); packaging/downloader
+tests PASS (15 tests); full Python suite PASS (707 tests, 2 skipped); wheel
+rebuilt/reinstalled and source + installed-wheel probes completed single
+`/exit` with correlated `shutdown_ack`, backend exit code 0, one renderer
+teardown, and cleared handles.
+
+TASK-028 remains **BLOCKED** on the genuine Windows Terminal manual `/exit`
+verification (UI close, terminal restore, actual `$LASTEXITCODE`, process
+cleanup) because genuine Windows Terminal interaction is unavailable here.
+Windows ARM64 remains unverified. A pre-existing narrow startup input race
+(backend emits `hello` before the graph worker registers composer input) is
+documented as a remaining limitation. TASK-029, TASK-030, and TASK-031 remain
+unstarted. See `tasks/TASK-028.md` for the exact manual procedure.

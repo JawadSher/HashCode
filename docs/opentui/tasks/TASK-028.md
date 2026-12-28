@@ -189,3 +189,179 @@ To verify the complete entrypoint path, a Python harness started with a separate
 The UI is interactive and did not exit through the sent terminal input. I stopped the two Bun processes by exact PIDs after confirming both executable paths were inside this isolated cache. `main()` returned Windows status `4294967295` after that forced stop. A subsequent `Get-Process -Name bun,python,pythonw` check found no matching processes. This verifies launch/backend connection and cleanup after explicit process termination, but not graceful clean exit. The run used the source-checkout Python environment, so installed-wheel startup remains unverified.
 
 `uv run --no-sync python -m unittest tests.test_opentui_packaging -v` after the invalid-cache fix: 14 tests PASS. The cache override is supported as `HASHCODE_OPENTUI_CACHE`; the run did not rely on an undocumented setting.
+
+## Final interactive shutdown inspection (2026-12-28)
+
+No Windows Terminal interaction was attempted in this turn. The available command session is a tool-managed PTY, not a genuine Windows Terminal session. The installed computer-use skill requires `node_repl` + `@oai/sky`, but this session exposes no `node_repl` tool; it also explicitly prohibits automating terminal applications. Previous `write_stdin` text did not submit composer input. Therefore there is no genuine interactive `/exit` evidence, and the app was not relaunched or force-stopped for this inspection.
+
+Code path inspected (read-only):
+- `ui/src/components/Composer/Composer.tsx`: Enter submit calls `onSubmit(action.text)`.
+- `ui/src/main.tsx`: `onSubmit` calls `backend.sendMessage(text)`. Renderer is created with `exitOnCtrlC: false`; Ctrl+C is intercepted and sends a cancel request, not app exit. SIGINT/SIGTERM only destroy the renderer.
+- `src/coding_agent/runtime/commands.py`: command service recognizes `/exit`, emits “Goodbye.”, and returns `should_exit=True` with execution status `exited`.
+- `src/coding_agent/backend/presentation.py`: observes the command result and emits `command_result` with `exit: true`.
+- `ui/src/state.ts`: stores `command_result.exit`, but no frontend path consumes it to destroy the renderer or stop the app. `ui/src/main.tsx` and `ui/src/hooks/useBackend.ts` have no exit-result handler. Thus typing `/exit` is expected to stop the backend graph, but code inspection indicates it does not itself close the frontend process.
+- `ui/src/transport.ts`: `shutdown()` writes a frontend `shutdown` frame, ends stdin, then immediately calls `child.kill()` without waiting for `shutdown_ack` or process exit. `stop()` destroys stdin and kills the child. These are not evidence of graceful child shutdown.
+- `src/coding_agent/backend/runtime.py`: on a valid shutdown frame the backend emits correlated `shutdown_ack`, closes its adapter, stops the worker, and returns 0 after join. This backend-only path passed the installed-wheel protocol probe previously; it does not verify UI `/exit` lifecycle.
+
+Manual Windows Terminal procedure needed (no result claimed):
+1. Open a genuine Windows Terminal tab and record its initial prompt/state.
+2. In PowerShell, run:
+   `$base = 'C:\Users\jawad\AppData\Local\Temp\hashcode-wheel-final-8d560f100fd64255a2ea92d3d5ab4e98'`
+   `$env:HASHCODE_OPENTUI_CACHE = 'C:\Users\jawad\AppData\Local\Temp\hashcode-opentui-provision-7016cccf9c1d4de6a7ebcf6061a614c4'`
+   `Set-Location (Join-Path $base 'external-project')`
+   `& (Join-Path $base 'venv\Scripts\hashcode-opentui.exe')`
+3. In the focused composer, type `/exit` and press Enter. Record whether “Goodbye.” appears, whether the backend disconnects, whether the UI exits to the PowerShell prompt, and `$LASTEXITCODE`.
+4. Before and after, inspect processes for Bun and the venv's Python executable. Record whether the backend emits a correlated `shutdown_ack`, whether child processes exit without termination, and whether the terminal returns to its original prompt/input state.
+
+If `/exit` leaves the UI open as the inspected code suggests, TASK-028 remains blocked on an application lifecycle correction and subsequent genuine-terminal rerun. No code was changed in this verification turn. Do not treat Ctrl+C or manual process termination as graceful `/exit` evidence. TASK-029 remains unstarted.
+
+
+## Lifecycle corrections and verification (2026-12-28)
+
+### Root causes and fixes
+
+- **Bug A - `/exit` did not close the frontend.** `ui/src/state.ts` stored
+  `command_result.exit`, but no frontend path consumed it. `ui/src/main.tsx`
+  only destroyed the renderer on SIGINT/SIGTERM and did not request backend
+  shutdown. Added `exitRequested` to `AppState` (set only for an explicit
+  `command_result` with `exit: true`), an idempotent `createShutdownLifecycle`,
+  and wiring in `main.tsx` so `/exit` completes backend shutdown first, then
+  unmounts/destroys the renderer and awaits `renderer.closed`. Repeated exit
+  results or signals share one shutdown promise. Other command results remain
+  unchanged.
+- **Bug B - transport shutdown killed the backend immediately.**
+  `TransportClient.shutdown()` wrote the shutdown frame, ended stdin, and
+  immediately called `child.kill()` without waiting for the correlated
+  `shutdown_ack` or process exit. Reworked shutdown into a cached, idempotent
+  promise: it sends the existing `shutdown` protocol frame (no new message
+  types), records its `messageId`, accepts only a `shutdown_ack` whose
+  `correlationId` matches, waits for child close/exit with a bounded timeout
+  (default 5000 ms), and only then falls back to a controlled kill with a
+  bounded cleanup wait. Already-exited/short-lived children resolve safely;
+  `stop()` does not force-kill during an active graceful shutdown; listeners,
+  streams, and waiter arrays are cleared.
+- **Integration blocker - short interactive frames never reached Python.**
+  Live backend probing showed `JsonlReader.read_stream()` used
+  `stream.read(4096)` on interactive stdin, which on Windows buffered pipes
+  waits for a full 4096-character chunk or EOF before returning a single short
+  `/exit` frame. Changed it to bounded `readline(chunk_size)` (with fallback to
+  `read` for streams without `readline`) and added a real-pipe regression test.
+  Single `/exit` frames are now processed immediately.
+- **Installed wheel snapshot sync.** The launcher serves packaged frontend
+  files from `src/coding_agent/opentui_ui`, so the fixes were mirrored there.
+  Added a packaging test requiring the packaged snapshot and `ui/` sources to
+  match (CRLF-normalized), and extended wheel content checks for
+  `coding_agent/opentui_ui/src/lifecycle.ts`.
+
+### Files changed
+
+- Frontend source (and mirrored packaged snapshot):
+  - `ui/src/state.ts`, `ui/src/state.test.ts`
+  - `ui/src/lifecycle.ts`, `ui/src/lifecycle.test.ts` (new)
+  - `ui/src/lifecycle.integration.test.ts` (new)
+  - `ui/src/transport.ts`, `ui/src/transport.test.ts`
+  - `ui/src/hooks/useBackend.ts`, `ui/src/hooks/useBackend.test.ts`
+  - `ui/src/main.tsx`
+  - `src/coding_agent/opentui_ui/src/**` matching copies of the above
+    (including new lifecycle files)
+- Backend transport:
+  - `src/coding_agent/backend/transport.py`
+  - `tests/test_backend_bridge.py`
+- Packaging test:
+  - `tests/test_opentui_packaging.py`
+- Documentation: this file, `CURRENT_TASK.md`, `TASK_BOARD.md`,
+  `PROGRESS_LOG.md`.
+
+### Tests executed (actual results)
+
+- `cd ui; npm run typecheck` -> PASS.
+- `cd ui; npm test` -> PASS, 21 test files, 153 tests. Includes state exit
+  signal tests, lifecycle idempotence/order/error tests, a fake-backend
+  lifecycle integration test, and transport shutdown tests for correlated ack,
+  ack-only timeout, wrong correlation, graceful exit, forced fallback,
+  already-exited child, repeated shutdown, and listener/waiter cleanup.
+- Bun 1.5.0 (`C:\Users\jawad\AppData\Local\hashcode-dev-tools\bun-1.5.0\bun.exe`):
+  `test:renderer`, `smoke`, `smoke:shell`, `smoke:conversation`,
+  `smoke:composer`, `smoke:status` -> all PASS (existing React act warnings in
+  renderer tests only).
+- Targeted Python:
+  `uv run --no-sync python -m unittest tests.test_backend_bridge tests.test_integration_fake_llm tests.test_opentui_packaging tests.test_installer tests.test_distribution tests.test_packaging -v`
+  -> PASS, 146 tests (91.9s). An initial parallel run hit the pre-existing
+  deferred-uninstall timing race in
+  `test_packaging.InstalledToolTests.test_z_uninstall_command_removes_tool_and_preserves_config`;
+  it passed in isolation and on a clean sequential rerun.
+- Packaging/downloader tests:
+  `uv run --no-sync python -m unittest tests.test_opentui_packaging -v`
+  -> PASS, 15 tests (5.9s), including local HTTP downloader cases, cache-lock
+  serialization, wheel contents (including `lifecycle.ts`), and snapshot sync.
+- Full Python suite:
+  `uv run --no-sync python -m unittest discover -s tests`
+  -> PASS, 707 tests, 2 skipped (125.0s). No network failure occurred in this
+  rerun; the two skips are existing environment/conditional skips.
+- Wheel and installed artifacts:
+  `uv build --wheel` -> PASS. Reinstalled into
+  `C:\Users\jawad\AppData\Local\Temp\hashcode-wheel-final-8d560f100fd64255a2ea92d3d5ab4e98\venv`
+  with `uv pip install --no-deps --reinstall dist\hashcode_cli-1.0.0-py3-none-any.whl`.
+  Installed `main.tsx`, `state.ts`, `transport.ts`, `lifecycle.ts`,
+  `hooks/useBackend.ts`, and backend `transport.py` match the repository.
+
+### Integration probes (not a substitute for manual Windows Terminal verification)
+
+- Source checkout probe (Bun running `ui/src/transport.ts` + `ui/src/lifecycle.ts`
+  against `.venv\Scripts\python.exe -m coding_agent.backend`, cwd external temp
+  directory): connected at 2393 ms; one `/exit` produced
+  `command_result {name: "exit", exit: true}` at 2396 ms; correlated
+  `shutdown_ack` received; backend stdout closed at 2778 ms; backend exited
+  code 0 at 2780 ms; lifecycle resolved at 2780 ms; destroy count 1; repeated
+  exit returned the same promise; no errors; process handle, listeners, and
+  waiters cleared.
+- Installed wheel probe (Bun importing the installed wheel's
+  `opentui_ui/src/transport.ts` and `lifecycle.ts`, launching the installed
+  venv Python backend from `external-project`): after a 2-second post-connect
+  settle, one `/exit` produced `command_result exit: true`, correlated
+  `shutdown_ack`, backend exit code 0, one renderer teardown, and cleared
+  process/listener/waiters. An immediate send at the exact connection instant
+  was dropped once before the settle (see limitations).
+
+### Remaining limitations and blockers
+
+1. **Manual genuine Windows Terminal verification remains BLOCKED.**
+   This environment still exposes no genuine interactive Windows Terminal
+   session; the tool-managed PTY is not Windows Terminal and terminal-app
+   automation is prohibited by the installed computer-use skill. Therefore
+   the actual `/exit` UI close, terminal restore, and PowerShell
+   `$LASTEXITCODE` acceptance criterion are not verified.
+2. **Windows ARM64 renderer execution remains unverified.** No ARM64 support
+   claim is made; TASK-031 remains TODO.
+3. **Backend startup input race (pre-existing, outside this lifecycle fix).**
+   The backend emits `hello`/`idle` before its graph worker necessarily
+   registers a pending `composer_input`; a frame sent in that narrow startup
+   window can be dropped. The installed probe observed this once on an
+   immediate send; after the UI/backend is settled for a couple of seconds,
+   single `/exit` works. Manual testing should wait for the rendered UI to
+   settle before typing `/exit`.
+4. **TASK-028 remains BLOCKED** until the genuine Windows Terminal rerun below
+   succeeds. TASK-029, TASK-030, and TASK-031 were not started.
+
+### Exact manual verification procedure (still required)
+
+1. In a genuine Windows Terminal tab, record the initial prompt/state and
+   process list for `bun.exe` and the venv Python path.
+2. In PowerShell run:
+   `$base = 'C:\Users\jawad\AppData\Local\Temp\hashcode-wheel-final-8d560f100fd64255a2ea92d3d5ab4e98'`
+   `$env:HASHCODE_OPENTUI_CACHE = 'C:\Users\jawad\AppData\Local\Temp\hashcode-opentui-provision-7016cccf9c1d4de6a7ebcf6061a614c4'`
+   `Set-Location (Join-Path $base 'external-project')`
+   `& Join-Path $base 'venv\Scripts\hashcode-opentui.exe'`
+3. Wait for the rendered UI/composer to settle, then type `/exit` once and
+   press Enter. Record whether `Goodbye.`/exit feedback appears, whether the
+   UI closes to the PowerShell prompt, and capture `$LASTEXITCODE` (expected
+   `0`).
+4. Confirm through backend/transport evidence or diagnostics that the
+   correlated `shutdown_ack` was received and backend exited normally without
+   forced termination.
+5. Verify terminal input restored by running a harmless command (for example
+   `Write-Output terminal-restored`) and confirm no `bun.exe` or venv Python
+   backend process from that launch remains (inspect command lines before
+   stopping anything; do not terminate unrelated processes).
+6. Record actual output/exit codes in this task file. If any check fails,
+   TASK-028 remains BLOCKED and TASK-029 stays TODO.

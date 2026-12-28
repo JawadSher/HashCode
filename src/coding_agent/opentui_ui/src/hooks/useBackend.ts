@@ -11,7 +11,7 @@ import {
 export type BackendTransport = {
   start(): Promise<void>;
   stop(): void;
-  shutdown(): Promise<void>;
+  shutdown(reason?: string): Promise<void>;
   sendMessage(text: string): Promise<void>;
   sendApprovalResponse(
     approvalId: string,
@@ -53,7 +53,7 @@ export type BackendController = {
   newSession(): Promise<void>;
   resumeSession(sessionId: string): Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
-  shutdown(): Promise<void>;
+  shutdown(reason?: string): Promise<void>;
 };
 
 export type BackendActions = Pick<
@@ -82,7 +82,7 @@ export function createTransportActions(
     newSession: () => transport.sendNewSession(),
     resumeSession: (sessionId) => transport.sendResumeSession(sessionId),
     deleteSession: (sessionId) => transport.sendDeleteSession(sessionId),
-    shutdown: () => transport.shutdown(),
+    shutdown: (reason) => transport.shutdown(reason),
   };
 }
 
@@ -190,7 +190,7 @@ export function useBackend(
       call((transport) => transport.sendResumeSession(sessionId)),
     deleteSession: (sessionId) =>
       call((transport) => transport.sendDeleteSession(sessionId)),
-    shutdown: () =>
-      call((transport) => transport.shutdown()),
+    shutdown: (reason) =>
+      call((transport) => transport.shutdown(reason)),
   };
 }

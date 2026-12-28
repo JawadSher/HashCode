@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -813,6 +814,40 @@ class ReaderTests(unittest.TestCase):
             list(JsonlReader.read_stream(io.StringIO(""), chunk_size=0))
         with self.assertRaises(ValueError):
             JsonlReader(max_line_chars=0)
+
+    def test_read_stream_delivers_complete_line_before_eof_or_full_chunk(self) -> None:
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(read_fd, "r", encoding="utf-8")
+        collected: list[dict] = []
+        errors: list[BaseException] = []
+
+        def consume() -> None:
+            try:
+                for envelope in JsonlReader.read_stream(
+                    stream, direction="frontend", chunk_size=4096
+                ):
+                    collected.append(envelope)
+            except BaseException as exc:  # noqa: BLE001 - test capture
+                errors.append(exc)
+
+        thread = threading.Thread(target=consume, daemon=True)
+        thread.start()
+        try:
+            os.write(write_fd, (self._line(0, "interactive") + "\n").encode())
+            deadline = time.monotonic() + 2
+            while not collected and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(
+                [event["payload"]["text"] for event in collected],
+                ["interactive"],
+            )
+            self.assertEqual(errors, [])
+        finally:
+            os.close(write_fd)
+            thread.join(2)
+            stream.close()
+        self.assertEqual(errors, [])
+        self.assertFalse(thread.is_alive())
 
     def test_ignores_malformed_invalid_unknown_and_wrong_direction_lines(self) -> None:
         backend_line = encode_backend_event(0, {"type": "status", "status": "idle"})

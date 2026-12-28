@@ -1,8 +1,10 @@
 // TASK-016: Frontend transport client with JSONL framing and process lifecycle.
-// Launches the Python backend child process, parses JSONL stdout with partial
-// frame handling, validates messages, writes sequenced frontend commands, and
-// correlates approval responses back to the backend envelope that requested
-// them.
+// TASK-028: Graceful shutdown waits for the correlated shutdown_ack and
+// backend process exit with a bounded timeout before falling back to forced
+// termination. Also launches the Python backend child process, parses JSONL
+// stdout with partial frame handling, validates messages, writes sequenced
+// frontend commands, and correlates approval responses back to the backend
+// envelope that requested them.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -13,6 +15,9 @@ import {
   type FrontendCommand,
 } from "./protocol";
 import { applyEvent, initialState, type AppState } from "./state";
+
+export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5000;
+export const FORCE_KILL_TIMEOUT_MS = 2000;
 
 export interface TransportOptions {
   onEvent?: (event: BackendEvent) => void;
@@ -25,6 +30,8 @@ export interface TransportOptions {
   backendArgs?: readonly string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  /** Maximum wait for shutdown_ack and process exit during graceful shutdown. */
+  shutdownTimeoutMs?: number;
 }
 
 export type { BackendEvent, AppState };
@@ -46,6 +53,7 @@ export class TransportClient {
   private readonly onStatusChange: ((status: string) => void) | null;
   private readonly onError: ((error: Error) => void) | null;
   private readonly onStderr: ((text: string) => void) | null;
+  private readonly shutdownTimeoutMs: number;
   private lastSequence = -1;
   private nextSequence = 0;
   private stdoutBuffer = "";
@@ -54,6 +62,12 @@ export class TransportClient {
   private state: AppState = initialState;
   /** Maps backend approval payload ids to their protocol message ids. */
   private readonly approvalMessageIds = new Map<string, string>();
+  private shutdownPromise: Promise<void> | null = null;
+  private shutdownRequestId: string | null = null;
+  private shutdownAcked = false;
+  private ackWaiters: Array<() => void> = [];
+  private exitWaiters: Array<() => void> = [];
+  private childCleanup: (() => void) | null = null;
 
   constructor(options: TransportOptions = {}) {
     this.options = options;
@@ -61,6 +75,12 @@ export class TransportClient {
     this.onStatusChange = options.onStatusChange ?? null;
     this.onError = options.onError ?? null;
     this.onStderr = options.onStderr ?? null;
+    this.shutdownTimeoutMs =
+      options.shutdownTimeoutMs !== undefined &&
+      Number.isFinite(options.shutdownTimeoutMs) &&
+      options.shutdownTimeoutMs >= 0
+        ? options.shutdownTimeoutMs
+        : DEFAULT_SHUTDOWN_TIMEOUT_MS;
   }
 
   async start(): Promise<void> {
@@ -72,6 +92,12 @@ export class TransportClient {
     this.stdoutBuffer = "";
     this.state = initialState;
     this.approvalMessageIds.clear();
+    this.shutdownPromise = null;
+    this.shutdownRequestId = null;
+    this.shutdownAcked = false;
+    this.ackWaiters = [];
+    this.exitWaiters = [];
+    this.detachChild();
 
     try {
       const command =
@@ -96,21 +122,22 @@ export class TransportClient {
 
       child.stdout?.setEncoding("utf8");
       child.stderr?.setEncoding("utf8");
-      child.stdout?.on("data", (chunk: string | Buffer) => {
+
+      const onStdoutData = (chunk: string | Buffer) => {
         this.onStdout(chunk.toString());
-      });
-      child.stdout?.on("end", () => {
+      };
+      const onStdoutEnd = () => {
         this.flushStdoutRemainder();
         this.onStatusChange?.("backend stdout closed");
-      });
-      child.stderr?.on("data", (chunk: string | Buffer) => {
+      };
+      const onStderrData = (chunk: string | Buffer) => {
         this.onStderr?.(chunk.toString());
-      });
-      child.on("error", (error) => {
+      };
+      const onChildError = (error: Error) => {
         this.onError?.(error);
         this.connecting = false;
-      });
-      child.on("exit", (code, signal) => {
+      };
+      const onChildExit = (code: number | null, signal: NodeJS.Signals | null) => {
         const detail =
           code !== null
             ? `code ${code}`
@@ -121,10 +148,36 @@ export class TransportClient {
         if (!this.stopping && code !== 0) {
           this.onError?.(new Error(`backend exited with ${detail}`));
         }
-        this.process = null;
+        this.connecting = false;
+      };
+      const onChildClose = () => {
+        if (this.stdoutBuffer.trim().length > 0) {
+          this.flushStdoutRemainder();
+        }
+        if (this.process === child) this.process = null;
         this.connecting = false;
         this.stopping = false;
-      });
+        if (this.childCleanup === cleanup) this.childCleanup = null;
+        cleanup();
+        this.resolveExitWaiters();
+        this.notifyAckWaiters();
+      };
+      const cleanup = () => {
+        child.stdout?.off("data", onStdoutData);
+        child.stdout?.off("end", onStdoutEnd);
+        child.stderr?.off("data", onStderrData);
+        child.off("error", onChildError);
+        child.off("exit", onChildExit);
+        child.off("close", onChildClose);
+      };
+      this.childCleanup = cleanup;
+
+      child.stdout?.on("data", onStdoutData);
+      child.stdout?.on("end", onStdoutEnd);
+      child.stderr?.on("data", onStderrData);
+      child.on("error", onChildError);
+      child.on("exit", onChildExit);
+      child.on("close", onChildClose);
 
       this.onStatusChange?.("backend started");
     } catch (error) {
@@ -132,6 +185,68 @@ export class TransportClient {
       this.connecting = false;
       this.process = null;
     }
+  }
+
+  private detachChild(): void {
+    const cleanup = this.childCleanup;
+    this.childCleanup = null;
+    cleanup?.();
+  }
+
+  private notifyAckWaiters(): void {
+    const waiters = this.ackWaiters;
+    this.ackWaiters = [];
+    for (const waiter of waiters) waiter();
+  }
+
+  private resolveExitWaiters(): void {
+    const waiters = this.exitWaiters;
+    this.exitWaiters = [];
+    for (const waiter of waiters) waiter();
+  }
+
+  private waitForShutdownAck(timeoutMs: number): Promise<boolean> {
+    if (this.shutdownAcked) return Promise.resolve(true);
+    if (this.process === null) return Promise.resolve(false);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let waiter: () => void = () => {};
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        this.ackWaiters = this.ackWaiters.filter((item) => item !== waiter);
+        resolve(this.shutdownAcked);
+      };
+      waiter = () => finish();
+      this.ackWaiters.push(waiter);
+      timer = setTimeout(finish, Math.max(0, timeoutMs));
+    });
+  }
+
+  private waitForExit(timeoutMs: number): Promise<boolean> {
+    if (this.process === null) return Promise.resolve(true);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let waiter: () => void = () => {};
+      const finish = (exited: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        this.exitWaiters = this.exitWaiters.filter((item) => item !== waiter);
+        resolve(exited || this.process === null);
+      };
+      waiter = () => finish(true);
+      this.exitWaiters.push(waiter);
+      timer = setTimeout(
+        () => finish(this.process === null),
+        Math.max(0, timeoutMs),
+      );
+    });
   }
 
   private onStdout(chunk: string): void {
@@ -182,6 +297,14 @@ export class TransportClient {
       this.approvalMessageIds.set(event.id, envelope.messageId);
     } else if (event.type === "approval_resolved") {
       this.approvalMessageIds.delete(event.id);
+    }
+    if (
+      event.type === "shutdown_ack" &&
+      this.shutdownRequestId !== null &&
+      envelope.correlationId === this.shutdownRequestId
+    ) {
+      this.shutdownAcked = true;
+      this.notifyAckWaiters();
     }
     this.state = applyEvent(this.state, envelope.sequence, event);
     this.onEvent?.(event);
@@ -263,22 +386,93 @@ export class TransportClient {
     this.writeCommand({ type: "delete_session", sessionId });
   }
 
+  private writeShutdownCommand(reason?: string): string {
+    return this.writeCommand({
+      type: "shutdown",
+      ...(reason === undefined ? {} : { reason }),
+    });
+  }
+
   async sendShutdown(reason?: string): Promise<void> {
     try {
-      this.writeCommand({
-        type: "shutdown",
-        ...(reason === undefined ? {} : { reason }),
-      });
+      this.writeShutdownCommand(reason);
     } catch (error) {
       this.onError?.(toError(error));
     }
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(reason?: string): Promise<void> {
+    if (this.shutdownPromise === null) {
+      this.shutdownPromise = this.performShutdown(reason);
+    }
+    return this.shutdownPromise;
+  }
+
+  private async performShutdown(reason?: string): Promise<void> {
+    const child = this.process;
+    if (child === null) return;
     this.stopping = true;
-    await this.sendShutdown();
-    this.process?.stdin?.end();
-    this.process?.kill();
+
+    let requestId: string | null = null;
+    const stdin = child.stdin;
+    if (stdin && !stdin.destroyed && stdin.writable) {
+      try {
+        requestId = this.writeShutdownCommand(reason);
+      } catch (error) {
+        this.onError?.(toError(error));
+      }
+    }
+
+    if (requestId !== null) {
+      this.shutdownRequestId = requestId;
+      try {
+        stdin?.end();
+      } catch {
+        // Stdin may already be closed if the backend exited first.
+      }
+      const deadline = Date.now() + this.shutdownTimeoutMs;
+      const acked = await this.waitForShutdownAck(this.shutdownTimeoutMs);
+      if (this.process === null) return;
+      if (!acked) {
+        await this.forceTerminate(child);
+        return;
+      }
+      const remaining = Math.max(0, deadline - Date.now());
+      const exited = await this.waitForExit(remaining);
+      if (!exited) await this.forceTerminate(child);
+      return;
+    }
+
+    const exited = await this.waitForExit(this.shutdownTimeoutMs);
+    if (!exited) await this.forceTerminate(child);
+  }
+
+  private async forceTerminate(child: ChildProcess): Promise<void> {
+    if (this.process !== child) return;
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        try {
+          child.kill();
+        } catch {
+          // Process may already be gone.
+        }
+      }
+    }
+    const exited = await this.waitForExit(FORCE_KILL_TIMEOUT_MS);
+    if (exited) return;
+
+    // Last-resort cleanup if the platform never reports close.
+    if (this.process === child) this.process = null;
+    this.connecting = false;
+    this.stopping = false;
+    this.detachChild();
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    this.resolveExitWaiters();
+    this.notifyAckWaiters();
   }
 
   getState(): AppState {
@@ -286,12 +480,26 @@ export class TransportClient {
   }
 
   stop(): void {
+    if (this.shutdownPromise !== null) return;
     this.stopping = true;
-    this.process?.stdin?.destroy();
-    this.process?.kill();
+    const child = this.process;
+    this.detachChild();
+    child?.stdin?.destroy();
+    child?.stdout?.destroy();
+    child?.stderr?.destroy();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill();
+      } catch {
+        // Process may already be gone.
+      }
+    }
     this.process = null;
     this.connecting = false;
+    this.stopping = false;
     this.stdoutBuffer = "";
+    this.resolveExitWaiters();
+    this.notifyAckWaiters();
   }
 }
 

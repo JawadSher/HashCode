@@ -142,6 +142,7 @@ describe("applyEvent", () => {
         output: "Commands",
       },
     ]);
+    expect(command.exitRequested).toBe(false);
 
     const deleted = applyEvent(command, 2, {
       type: "session_deleted",
@@ -149,6 +150,56 @@ describe("applyEvent", () => {
       message: "deleted",
     });
     expect(deleted.sessions.map((session) => session.id)).toEqual(["s1"]);
+  });
+
+  it("records a command exit signal without dropping the command result", () => {
+    expect(initialState.exitRequested).toBe(false);
+
+    const exited = applyEvent(initialState, 0, {
+      type: "command_result",
+      name: "exit",
+      success: true,
+      output: "Goodbye.",
+      exit: true,
+    });
+
+    expect(exited.exitRequested).toBe(true);
+    expect(exited.commandResults).toEqual([
+      {
+        id: "command:0:exit",
+        name: "exit",
+        success: true,
+        output: "Goodbye.",
+        exit: true,
+      },
+    ]);
+
+    const repeated = applyEvent(exited, 1, {
+      type: "command_result",
+      name: "exit",
+      success: true,
+      exit: true,
+    });
+    expect(repeated.exitRequested).toBe(true);
+    expect(repeated.commandResults).toHaveLength(2);
+  });
+
+  it("does not request exit for ordinary command results", () => {
+    const help = applyEvent(initialState, 0, {
+      type: "command_result",
+      name: "help",
+      success: true,
+      exit: false,
+    });
+    const failedExitNamed = applyEvent(help, 1, {
+      type: "command_result",
+      name: "exit",
+      success: false,
+      error: "not handled",
+    });
+
+    expect(failedExitNamed.exitRequested).toBe(false);
+    expect(failedExitNamed.commandResults).toHaveLength(2);
   });
 
   it("tracks tool activity lifecycle by stable ID in first-appearance order", () => {

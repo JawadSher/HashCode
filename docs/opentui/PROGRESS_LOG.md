@@ -89,6 +89,43 @@ actually created and verified.
   unverified. No Windows x64 installed-launch pass or ARM64 renderer claim is
   made.
 
+### TASK-028 lifecycle correction addendum (2026-12-28)
+
+- **Status:** BLOCKED (genuine Windows Terminal manual `/exit` verification
+  still unavailable).
+- **Implemented:** Bug A: added `AppState.exitRequested` from explicit
+  `command_result.exit`, idempotent `createShutdownLifecycle`, and `main.tsx`
+  wiring that shuts down the backend before unmounting/destroying the renderer
+  and awaiting `renderer.closed`. Bug B: made `TransportClient.shutdown()`
+  single-flight with the existing `shutdown` frame, correlation-matched
+  `shutdown_ack` wait, bounded child-exit wait, controlled forced fallback,
+  already-exited safety, and listener/stream/waiter cleanup. Fixed
+  `JsonlReader.read_stream()` to read bounded lines (`readline`) so short
+  interactive frames are delivered without waiting for 4096 bytes or EOF.
+  Synchronized `src/coding_agent/opentui_ui` with `ui/` and added a packaging
+  snapshot/wheel-content guard.
+- **Files changed:** `ui/src/state.ts`, `state.test.ts`, `transport.ts`,
+  `transport.test.ts`, `hooks/useBackend.ts`, `hooks/useBackend.test.ts`,
+  `main.tsx`, new `lifecycle.ts`, `lifecycle.test.ts`,
+  `lifecycle.integration.test.ts`, mirrored copies under
+  `src/coding_agent/opentui_ui/src/`, `src/coding_agent/backend/transport.py`,
+  `tests/test_backend_bridge.py`, `tests/test_opentui_packaging.py`, and
+  TASK-028 tracking docs.
+- **Tests executed:** frontend `npm run typecheck` PASS; `npm test` PASS (21
+  files, 153 tests); Bun renderer/smokes PASS; targeted Python PASS (146
+  tests); `test_opentui_packaging` PASS (15 tests including local HTTP/cache
+  lock/snapshot/wheel checks); full Python `unittest discover -s tests` PASS
+  (707 tests, 2 skipped). `uv build --wheel` PASS and reinstalled into the
+  isolated temp venv; source and installed-wheel probes completed single
+  `/exit` with correlated `shutdown_ack`, backend exit code 0, one renderer
+  teardown, and cleared process/listeners/waiters. One parallel run hit the
+  pre-existing deferred-uninstall timing race; clean sequential rerun passed.
+- **Remaining blocker/limitations:** genuine Windows Terminal manual `/exit`
+  evidence (UI closes, terminal restored, actual exit code, no lingering
+  processes) still required; Windows ARM64 renderer unverified; narrow
+  backend startup input race remains (wait for settled UI before `/exit`).
+  TASK-029/030/031 not started.
+
 ## TASK-023 — Build approval interface with correlated decisions and typed deletion confirmation
 
 - **Status:** DONE
@@ -805,3 +842,9 @@ actually created and verified.
 - Installed backend protocol integration: shutdown request returned hello/session_updated/status/shutdown_ack frames, correlated ack, stdout protocol only, stderr diagnostic, exit 0.
 - Interactive UI graceful exit could not be automated through the available PTY. Stopped only Bun PIDs under the isolated test cache; no Bun process remained. Graceful UI exit is not claimed. Previous full Python suite still has one PyPI/network-dependent error and two skips. TASK-028 remains BLOCKED; TASK-029 not started.
 - Validation: packaging/downloader unittest 14 PASS; Bun typecheck PASS; Vitest 19 files / 141 tests PASS.
+
+## TASK-028 final interactive shutdown inspection (2026-12-28)
+
+- No genuine Windows Terminal session was available: this session has no node_repl/@oai/sky tool, while the computer-use skill prohibits terminal-app automation. Prior tool PTY input was not valid interactive evidence. No app was launched or force-stopped this turn.
+- Read-only code inspection: Enter submits `/exit` through sendMessage; Python CommandService recognizes it and backend emits command_result with exit=true. Frontend only stores that flag and has no renderer exit handler. Transport.shutdown() also calls child.kill() immediately after writing shutdown rather than waiting for ack/exit. Backend valid shutdown frame handler emits shutdown_ack and returns normally; earlier protocol-only backend test is not UI lifecycle proof.
+- Added exact manual Windows Terminal procedure to TASK-028.md. Status remains BLOCKED; TASK-029 not started.
