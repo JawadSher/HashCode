@@ -14,7 +14,12 @@ import {
   type BackendEvent,
   type FrontendCommand,
 } from "./protocol";
-import { applyEvent, initialState, type AppState } from "./state";
+import {
+  applyEvent,
+  initialState,
+  isAgentBusyStatus,
+  type AppState,
+} from "./state";
 
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5000;
 export const FORCE_KILL_TIMEOUT_MS = 2000;
@@ -68,6 +73,8 @@ export class TransportClient {
   private ackWaiters: Array<() => void> = [];
   private exitWaiters: Array<() => void> = [];
   private childCleanup: (() => void) | null = null;
+  private sessionArguments: string[] = [];
+  private sessionSwitchPromise: Promise<void> | null = null;
 
   constructor(options: TransportOptions = {}) {
     this.options = options;
@@ -106,8 +113,8 @@ export class TransportClient {
         DEFAULT_BACKEND_COMMAND;
       const args =
         this.options.backendArgs !== undefined
-          ? [...this.options.backendArgs]
-          : [...DEFAULT_BACKEND_ARGS];
+          ? [...this.options.backendArgs, ...this.sessionArguments]
+          : [...DEFAULT_BACKEND_ARGS, ...this.sessionArguments];
       const child = spawn(command, args, {
         stdio: ["pipe", "pipe", "pipe"],
         cwd: resolveBackendWorkingDirectory(this.options.cwd),
@@ -375,15 +382,41 @@ export class TransportClient {
   }
 
   async sendNewSession(): Promise<void> {
-    this.writeCommand({ type: "new_session" });
+    await this.restartForSession(["--new-session"]);
   }
 
   async sendResumeSession(sessionId: string): Promise<void> {
-    this.writeCommand({ type: "resume_session", sessionId });
+    await this.restartForSession(["--session", sessionId]);
   }
 
   async sendDeleteSession(sessionId: string): Promise<void> {
     this.writeCommand({ type: "delete_session", sessionId });
+  }
+
+  private async restartForSession(argumentsForSession: string[]): Promise<void> {
+    if (isAgentBusyStatus(this.state.status)) {
+      const error = new Error("Cannot switch sessions while a task is active.");
+      this.onError?.(error);
+      throw error;
+    }
+    if (this.sessionSwitchPromise !== null) {
+      await this.sessionSwitchPromise;
+      return;
+    }
+    const switchPromise = (async () => {
+      await this.shutdown("session switch");
+      this.sessionArguments = argumentsForSession;
+      await this.start();
+      await this.sendListSessions();
+    })();
+    this.sessionSwitchPromise = switchPromise;
+    try {
+      await switchPromise;
+    } finally {
+      if (this.sessionSwitchPromise === switchPromise) {
+        this.sessionSwitchPromise = null;
+      }
+    }
   }
 
   private writeShutdownCommand(reason?: string): string {

@@ -864,4 +864,65 @@ actually created and verified.
 - **Constraints:** no default `hashcode` entrypoint change, no real API keys in fixtures/logs, and ARM64 remains unclaimed until TASK-031 passes on genuine Windows ARM64.
 
 
-2026-12-29 TASK-029 harness increment: Added `tests/test_installed_backend_e2e.py` with a deterministic fake LLM and real installed LangGraph backend. Ran it from `C:\Users\jawad\AppData\Local\Temp\hashcode-wheel-final-8d560f100fd64255a2ea92d3d5ab4e98\external-project` using that external venv's Python. Result: 1 PASS; installed package origin verified; fake response streamed over protocol; correlated `shutdown_ack`; backend exit 0. The run also exposed the known backend composer-registration startup race; the test driver retries until `user_message` confirms acceptance, without changing production code. This is backend-only evidence; installed UI, Windows Terminal checklist, tool/approval/undo/session interactions, and process cleanup remain open under TASK-029.
+2026-12-29 TASK-029 harness increment: Added `tests/test_installed_backend_e2e.py` with a deterministic fake LLM and the real installed LangGraph backend. Ran it from the external wheel venv and external project directory. Result: 1 PASS; installed package origin verified; run and operation approvals completed; `create_file` wrote the expected contents; `/undo` was confirmed and removed the created file; final report and correlated `shutdown_ack` received; backend exit 0. Session protocol requests currently lack backend handlers despite TASK-014 being DONE on the board (its specification says TODO). This remains backend-only evidence; installed UI, Windows Terminal checklist, session switching, and process cleanup remain open under TASK-029.
+
+
+2026-12-29 TASK-029 session implementation update: Added backend `list_sessions` and `delete_session` handlers with correlated session events, session-ID validation, missing-session errors, and active-session deletion protection. New/resume UI actions now gracefully restart the backend with `--new-session` or `--session <id>`; transport rejects switching while the backend is busy and refreshes the list after restart. The packaged OpenTUI transport source matches `ui/src/transport.ts`. Built a fresh wheel with `uv --cache-dir C:\Users\jawad\AppData\Local\Temp\uv-cache-selected-d2195c5d98 build --wheel --out-dir C:\Users\jawad\AppData\Local\Temp\hashcode-task29-session-wheel-final-20261229`, installed it and 56 dependencies offline into the clean external venv. Installed fake-LLM backend probe: 1 PASS, including tool/run approval, create, undo, session listing, correlated shutdown ack, exit 0. Backend/bridge/session suites: 86 PASS. Bun typecheck PASS; transport tests 11 PASS. Genuine installed UI/Windows Terminal interaction and child-process cleanup remain open.
+
+
+## TASK-029 completion and TASK-030 start (2026-12-29)
+
+- User reported that the corrected installed Windows Terminal flow passed,
+  including the formerly stuck create-file request and session creation and
+  deletion. The final successful transcript, terminal version, exact
+  `$LASTEXITCODE`, and process inventory were not provided; these details are
+  not claimed independently.
+- TASK-029 status changed to DONE based on the user's completion report. Its
+  backend integration and frontend transport tests remain recorded in the task
+  file; Windows ARM64 remains unverified.
+- TASK-030 is IN_PROGRESS. Initial inspection: `coding_agent.cli:main` still
+  invokes the Rich interactive loop for no-command launches. The packaged
+  OpenTUI launcher starts the TUI but does not yet pass initial session flags
+  to the backend. First implementation increment routes interactive launches
+  through OpenTUI and preserves other CLI commands and session flags.
+
+
+2026-12-29 TASK-030 implementation increment: Routed no-command `hashcode`
+through the OpenTUI launcher, preserved command handlers, forwarded initial
+`--session`/`--new-session` through backend environment, and made missing
+frontend assets report an actionable reinstall message. Backend honors those
+environment values only when no explicit restart arguments are supplied.
+Focused CLI/backend/packaging/observability tests: 95 PASS. Bun typecheck PASS;
+Vitest 21 files / 155 tests PASS. Built a fresh wheel and installed it with 56
+dependencies offline into `C:\Users\jawad\AppData\Local\Temp\hashcode-task30-verify-venv-20261229`.
+Installed `hashcode --version`, `hashcode-opentui --help`, package-origin check,
+and mocked no-command/session dispatch probe passed. Full suite against installed
+wheel: 723 tests, 2 skipped, 1 setup error because isolated uv tool installation
+could not reach PyPI for `black` (WinError 10013). Remaining TASK-030 gate is a
+real Windows Terminal launch through installed `hashcode` with no arguments,
+one fake-LLM turn, and clean exit; no interactive claim is made from the mocked
+dispatch probe.
+
+
+2026-12-29 TASK-030 verification follow-up: Added explicit tests for Bun
+provisioning failures and missing packaged frontend assets; focused Python
+regressions now total 96 PASS. Rebuilt the final wheel at
+`C:\Users\jawad\AppData\Local\Temp\hashcode-task30-wheel-final-20261229` and
+installed all 56 dependencies offline into
+`C:\Users\jawad\AppData\Local\Temp\hashcode-task30-verify-final-venv-20261229`.
+The initial 95-test result and first verification venv path above are superseded
+by this follow-up.
+
+
+2026-12-29 TASK-030 deferral and TASK-031 start: The user asked to defer the
+remaining installed `hashcode` no-argument Windows Terminal check. TASK-030 is
+BLOCKED, not DONE, with its implementation and test results preserved. TASK-031
+dependencies TASK-002, TASK-026, and TASK-027 are DONE. GitHub documents the
+native Windows ARM64 runner label `windows-11-vs2026-arm`. Added
+`.github/workflows/windows-arm64-smoke.yml`, which checks runner/OS/process
+architecture, provisions pinned Bun with ARM64 asset/hash diagnostics, runs
+frozen dependency installation and `bun run smoke`, and uploads an evidence
+log. Local x64 bootstrap/version and renderer smoke PASS; workflow YAML parses.
+No GitHub Actions ARM64 run has occurred and no ARM64 renderer support is
+claimed; an actual hosted workflow run and run artifact remain required.
+\n2026-12-29 TASK-031 workflow evidence review: Captured PowerShell transcript output during Bun provisioning so the retained artifact contains the ARM64 asset and expected/actual checksum diagnostics used by the workflow assertions. Removed the LASTEXITCODE check around the PowerShell bootstrap script because that variable is intended for native process exit status and could be stale or unset here; terminating bootstrap errors still fail the PowerShell step. Workflow YAML parse validation and git diff --check pass. The hosted ARM64 workflow still has not run.\n

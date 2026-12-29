@@ -2,7 +2,8 @@
 # Usage: powershell -ExecutionPolicy Bypass -File ui/scripts/ensure-bun.ps1
 # Prints the absolute path to the verified bun.exe on success.
 param(
-    [switch]$Force
+    [switch]$Force,
+    [switch]$Diagnostics
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,6 +24,11 @@ if (-not $assets.ContainsKey($architecture)) {
     throw "Unsupported Windows architecture '$architecture'. Pinned Bun $Version assets are defined for X64 and Arm64."
 }
 $asset = $assets[$architecture]
+if ($Diagnostics) {
+    Write-Host "Bun process architecture: $architecture"
+    Write-Host "Bun release asset: $($asset.File)"
+    Write-Host "Bun expected SHA256: $($asset.Sha256)"
+}
 
 $root = if ($env:HASHCODE_BUN_HOME) {
     $env:HASHCODE_BUN_HOME
@@ -47,8 +53,14 @@ New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 try {
     Invoke-WebRequest -Uri $url -OutFile $tempZip -UseBasicParsing
     $actualHash = (Get-FileHash -Algorithm SHA256 -Path $tempZip).Hash.ToLowerInvariant()
+    if ($Diagnostics) {
+        Write-Host "Bun downloaded SHA256: $actualHash"
+    }
     if ($actualHash -ne $asset.Sha256) {
         throw "SHA256 mismatch for $url (expected $($asset.Sha256), got $actualHash)."
+    }
+    if ($Diagnostics) {
+        Write-Host "Bun archive checksum: verified"
     }
     Expand-Archive -Path $tempZip -DestinationPath $installDir -Force
     $found = Get-ChildItem -Path $installDir -Recurse -Filter bun.exe | Select-Object -First 1

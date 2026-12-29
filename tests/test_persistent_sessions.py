@@ -191,7 +191,7 @@ class CliSessionTests(unittest.TestCase):
                 patch.object(cli, "emit_event"),
                 redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(main(["--session", "work"]), 0)
+                self.assertEqual(cli._run_interactive_agent(session_id="work"), 0)
 
             self.assertTrue(db_path.is_file())
             saver = build_checkpoint_saver(db_path)
@@ -233,7 +233,7 @@ class CliSessionTests(unittest.TestCase):
                 patch.object(cli, "emit_event"),
                 redirect_stdout(io.StringIO()) as output,
             ):
-                self.assertEqual(main(["--new-session"]), 0)
+                self.assertEqual(cli._run_interactive_agent(new_session=True), 0)
             captured = output.getvalue()
             self.assertIn(str(fixed_id), captured)
             self.assertIn("--session", captured)
@@ -253,7 +253,7 @@ class CliSessionTests(unittest.TestCase):
                 ),
                 redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(main([]), 0)
+                self.assertEqual(cli._run_interactive_agent(), 0)
             self.assertFalse(db_path.exists())
 
             with (
@@ -265,7 +265,7 @@ class CliSessionTests(unittest.TestCase):
                 patch.object(cli, "emit_event"),
                 redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(main([]), 0)
+                self.assertEqual(cli._run_interactive_agent(), 0)
             self.assertTrue(build_checkpoint_saver(db_path).has_thread(str(fixed_id)))
 
     def test_task_state_carries_session_fields_and_resets_task_fields(self) -> None:

@@ -36,13 +36,13 @@ instruction.
 | TASK-026 | Wire frontend application to backend transport and remove static shell data | E | TASK-016, TASK-017, TASK-020, TASK-021, TASK-022, TASK-023, TASK-024, TASK-025 | DONE |
 | TASK-027 | Add frontend component and interaction test suite | F | TASK-019, TASK-020, TASK-021, TASK-022, TASK-023, TASK-024, TASK-025, TASK-026 | DONE |
 | TASK-028 | Bundle OpenTUI runtime and update packaging/installer for Windows | F | TASK-002, TASK-026 | DONE |
-| TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | F | TASK-015, TASK-026, TASK-027, TASK-028 | IN_PROGRESS |
-| TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | F | TASK-029 | TODO |
-| TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | TODO |
+| TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | F | TASK-015, TASK-026, TASK-027, TASK-028 | DONE |
+| TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | F | TASK-029 | BLOCKED |
+| TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | IN_PROGRESS |
 
 Historical status notes below describe earlier checkpoints and are superseded
 by the dated completion/transition records that follow. Current canonical
-status: TASK-028 DONE; TASK-029 IN_PROGRESS; TASK-030 and TASK-031 TODO.
+status: TASK-028 DONE; TASK-029 DONE; TASK-030 BLOCKED; TASK-031 IN_PROGRESS.
 
 2026-12-28 update: Bug A (`command_result.exit` -> idempotent shutdown lifecycle
 that shuts down the backend before destroying/awaiting the renderer) and Bug B
@@ -65,7 +65,33 @@ the later dated completion record below supersedes that status.
 2026-12-29 update: `tests/test_installed_backend_e2e.py` now exercises the
 actual installed LangGraph backend with a deterministic fake LLM from the
 external wheel venv and external project directory. One test passed: package
-origin verified, fake response streamed through JSONL, correlated
-`shutdown_ack` received, backend returned 0. This is backend-only harness
-evidence; TASK-029 remains IN_PROGRESS because actual frontend/Windows Terminal
-interaction, approval/tool/undo/session checks, and process cleanup remain.
+origin verified, run and operation approvals completed, `create_file` executed
+with expected contents, `/undo` confirmed and rolled the change back, final
+report received, correlated `shutdown_ack` received, backend returned 0. This
+is backend-only harness evidence. Session list/delete handlers are now present;
+new/resume restart the backend with CLI session arguments, with transport tests
+for those restart flows. Backend/bridge/session tests passed (86); Bun typecheck
+and transport tests passed (11). TASK-014 is still inconsistent (DONE on board,
+TODO in its specification). The user later reported the corrected installed
+Windows Terminal flow passed, including the formerly stuck create-file request
+and session creation/deletion. Exact terminal version, final transcript,
+`$LASTEXITCODE`, and process inventory were not supplied; no such details are
+claimed. TASK-029 is complete and TASK-030 is now active.
+
+2026-12-29 TASK-030 started after the user reported TASK-029's corrected
+interactive flow passed. First implementation increment routes no-command
+`hashcode` launches through the packaged OpenTUI launcher, forwards session
+flags to the backend, and preserves CLI commands. Focused CLI/backend/packaging
+tests passed (96); frontend typecheck passed and Vitest passed (21 files, 155
+tests). A fresh wheel and dependencies installed offline; version/help and
+installed dispatch probes passed outside the checkout. Full Python suite ran
+723 tests with 2 skipped and one setup error because the isolated uv tool
+install could not access PyPI (`black`, WinError 10013). Remaining gate:
+genuine Windows Terminal run through installed `hashcode` with no arguments,
+including a fake-LLM turn and clean exit.
+
+2026-12-29: The user deferred TASK-030's final default-CLI Windows Terminal
+check. TASK-030 is BLOCKED and not marked DONE. TASK-031 is active because its
+dependencies TASK-002, TASK-026, and TASK-027 are DONE. Added a native ARM64
+renderer-smoke workflow using `windows-11-vs2026-arm`; its genuine hosted run is
+still required before TASK-031 can finish or ARM64 support can be claimed.

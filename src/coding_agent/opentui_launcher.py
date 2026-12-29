@@ -7,6 +7,7 @@ frontend source.  Runtime downloads are checksum verified.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 from contextlib import contextmanager
 import http.client
@@ -18,11 +19,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-
 
 BUN_VERSION = "1.5.0"
 BUN_ASSETS = {
@@ -45,12 +46,17 @@ _LOCK_WAIT_SECONDS = 60.0
 
 
 def _architecture() -> str:
-    machine = (os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE") or "").lower()
+    machine = (
+        os.environ.get("PROCESSOR_ARCHITEW6432")
+        or os.environ.get("PROCESSOR_ARCHITECTURE")
+        or ""
+    ).lower()
     if "arm64" in machine:
         return "arm64"
     if "amd64" in machine or "x86_64" in machine:
         return "x64"
     import platform
+
     machine = platform.machine().lower()
     if "arm64" in machine or "aarch64" in machine:
         return "arm64"
@@ -108,7 +114,7 @@ def _header_value(headers: object, name: str) -> str | None:
             for key, value in items():
                 if str(key).lower() == expected:
                     return value
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return None
     return None
 
@@ -119,7 +125,7 @@ def _content_length(headers: object) -> int | None:
         return None
     try:
         value = int(str(raw).strip())
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     return value if value >= 0 else None
 
@@ -193,9 +199,7 @@ def _resolve_unsatisfied_range(
             if target_size is not None:
                 if offset == target_size:
                     return (
-                        _verify_and_promote(
-                            part, destination, expected_sha256, offset
-                        ),
+                        _verify_and_promote(part, destination, expected_sha256, offset),
                         None,
                     )
             elif expected_sha256 and _sha256(part) == expected_sha256:
@@ -427,9 +431,7 @@ def _download_asset(
     else:
         category = "download error"
     partial_hint = (
-        f" Partial data was saved to {part}; rerun to resume."
-        if downloaded > 0
-        else ""
+        f" Partial data was saved to {part}; rerun to resume." if downloaded > 0 else ""
     )
     error_detail = f" {last_error}." if last_error is not None else ""
     raise RuntimeError(
@@ -503,7 +505,7 @@ def _ensure_bun_locked(cache_root: Path, architecture: str) -> Path:
                 timeout=10,
                 check=False,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError, subprocess.TimeoutExpired:
             version = None
         if (
             version is not None
@@ -530,11 +532,19 @@ def _ensure_bun_locked(cache_root: Path, architecture: str) -> Path:
             f"Downloading pinned Bun {BUN_VERSION} for Windows {architecture}...",
             file=sys.stderr,
         )
-        _download_asset(url, archive, expected_hash, progress=lambda n, total, elapsed: print(
-            f"\rDownloaded {n} bytes"
-            + (f" / {total} ({n * 100 // total}%)" if total else "")
-            + f" in {elapsed:.1f}s", end="", file=sys.stderr, flush=True
-        ))
+        _download_asset(
+            url,
+            archive,
+            expected_hash,
+            progress=lambda n, total, elapsed: print(
+                f"\rDownloaded {n} bytes"
+                + (f" / {total} ({n * 100 // total}%)" if total else "")
+                + f" in {elapsed:.1f}s",
+                end="",
+                file=sys.stderr,
+                flush=True,
+            ),
+        )
         print(file=sys.stderr)
     staged_dir = Path(tempfile.mkdtemp(prefix=f".bun-{BUN_VERSION}-", dir=cache_root))
     try:
@@ -542,11 +552,16 @@ def _ensure_bun_locked(cache_root: Path, architecture: str) -> Path:
             package.extractall(staged_dir)
         candidates = list(staged_dir.rglob("bun.exe"))
         if len(candidates) != 1:
-            raise RuntimeError("Verified Bun archive did not contain exactly one bun.exe")
+            raise RuntimeError(
+                "Verified Bun archive did not contain exactly one bun.exe"
+            )
         extracted = candidates[0]
         version = subprocess.run(
-            [str(extracted), "--version"], capture_output=True, text=True,
-            timeout=10, check=False,
+            [str(extracted), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
         if version.returncode != 0 or version.stdout.strip() != BUN_VERSION:
             raise RuntimeError(
@@ -616,17 +631,49 @@ def prepare_frontend(cache_root: Path) -> Path:
     return target
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="hashcode-opentui")
+    session_group = parser.add_mutually_exclusive_group()
+    session_group.add_argument("--session", metavar="ID")
+    session_group.add_argument("--new-session", action="store_true")
+    args = parser.parse_args(argv)
     if os.name != "nt":
-        print("HashCode OpenTUI packaging is currently supported on Windows only.", file=sys.stderr)
+        print(
+            "HashCode OpenTUI packaging is currently supported on Windows only.",
+            file=sys.stderr,
+        )
         return 2
     project_root = Path.cwd().resolve()
     cache_root = _cache_root()
-    bun = ensure_bun(cache_root)
-    frontend = prepare_frontend(cache_root)
+    try:
+        frontend = prepare_frontend(cache_root)
+    except RuntimeError as exc:
+        print(
+            f"Unable to start HashCode OpenTUI: {exc}. "
+            "Reinstall HashCode so its OpenTUI frontend assets are included.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        bun = ensure_bun(cache_root)
+    except (OSError, RuntimeError) as exc:
+        print(
+            f"Unable to provision the pinned Bun runtime: {exc}",
+            file=sys.stderr,
+        )
+        return 1
     environment = os.environ.copy()
     environment["HASHCODE_BACKEND_COMMAND"] = sys.executable
     environment["HASHCODE_PROJECT_ROOT"] = str(project_root)
+    if args.session is not None:
+        environment["HASHCODE_BACKEND_SESSION_ID"] = args.session
+        environment.pop("HASHCODE_BACKEND_NEW_SESSION", None)
+    elif args.new_session:
+        environment["HASHCODE_BACKEND_NEW_SESSION"] = "1"
+        environment.pop("HASHCODE_BACKEND_SESSION_ID", None)
+    else:
+        environment.pop("HASHCODE_BACKEND_SESSION_ID", None)
+        environment.pop("HASHCODE_BACKEND_NEW_SESSION", None)
     install = subprocess.run(
         [str(bun), "install", "--frozen-lockfile"],
         cwd=frontend,

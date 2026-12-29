@@ -13,8 +13,9 @@ audit produced by TASK-001 is in `docs/opentui/AUDIT.md`.
 - Deliver a polished OpenTUI terminal application while keeping Python
   responsible for LangGraph, LLM calls, tools, permissions, approvals,
   sessions, validation, and undo.
-- Keep the legacy Rich CLI runnable and unchanged until the OpenTUI frontend,
-  Python backend bridge, runtime packaging, and Windows validation pass.
+- Keep existing Python agent, permission, session, and noninteractive CLI
+  behavior intact. The normal no-command interactive launch uses OpenTUI after
+  the TASK-029 Windows validation gate.
 - Make progress resumable by any future model or developer without relying on
   prior conversation history.
 
@@ -80,10 +81,10 @@ while it remains TODO; see `CURRENT_TASK.md` for the authoritative state).
 - Keep stdout in backend mode exclusively for JSONL protocol messages.
 - Do not use mock UI or fake backend events to claim real integration.
 
-## Installed OpenTUI launch (TASK-028)
+## Installed OpenTUI launch (TASK-028 and TASK-030)
 
-The default `hashcode` entrypoint remains unchanged. An installed distribution
-can expose the non-default internal command:
+The default `hashcode` entrypoint launches OpenTUI. The dedicated launcher can
+also be run directly:
 
 ```powershell
 hashcode-opentui

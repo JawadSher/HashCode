@@ -72,12 +72,14 @@ class BackendRuntime:
         *,
         input_stream: TextIO | None = None,
         diagnostics: Callable[[str], None] | None = None,
+        session_handler: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         import sys
 
         self._adapter = adapter
         self._input_stream = input_stream if input_stream is not None else sys.stdin
         self._diagnostics = diagnostics
+        self._session_handler = session_handler
         self._stop = threading.Event()
         self._stopped = threading.Event()
         self._worker: threading.Thread | None = None
@@ -193,10 +195,16 @@ class BackendRuntime:
             self.mark_stopped()
             return
         if payload_type in {"list_sessions", "new_session", "resume_session", "delete_session"}:
+            if self._session_handler is None:
+                self._diagnose("ignored session command: no session handler")
+                return
             try:
-                self._adapter.handle_frontend_envelope(envelope)
+                self._session_handler(envelope)
             except Exception as exc:  # noqa: BLE001
                 self._diagnose(f"session dispatch error: {exc}")
+                self._adapter.render_error(
+                    f"Session operation failed: {exc.__class__.__name__}"
+                )
             return
         try:
             self._adapter.handle_frontend_envelope(envelope)
@@ -291,6 +299,11 @@ def _run_backend_inner(
     thread_id = session.thread_id
     active_graph = session.active_graph
     config = session.config
+    runtime._session_handler = _make_session_handler(
+        adapter,
+        store_path=store_path_factory(),
+        active_session_id=thread_id,
+    )
     mode = normalize_mode(AGENT_MODE)
     set_session_id(thread_id)
 
@@ -481,6 +494,82 @@ def _store_path_factory(opts: BackendOptions) -> Callable[[], Any]:
     from ..paths import session_checkpoint_path
 
     return session_checkpoint_path
+
+
+def _make_session_handler(
+    adapter: JsonlPresentation,
+    *,
+    store_path: Any,
+    active_session_id: str,
+) -> Callable[[dict[str, Any]], None]:
+    """Build handlers for session list/delete protocol frames.
+
+    Starting or resuming a session requires a new graph/checkpoint context;
+    the frontend performs those operations by restarting this backend with
+    the existing ``--new-session`` or ``--session`` arguments.
+    """
+    from ..session_service import (
+        SessionStoreError,
+        SessionSummary,
+        delete_session,
+        list_sessions,
+        normalize_session_id,
+    )
+
+    def handle(envelope: dict[str, Any]) -> None:
+        payload = envelope.get("payload")
+        if not isinstance(payload, dict):
+            return
+        payload_type = payload.get("type")
+        correlation_id = envelope.get("messageId")
+        if not isinstance(correlation_id, str) or not correlation_id:
+            adapter.render_error("Session request is missing its message ID.")
+            return
+
+        try:
+            if payload_type == "list_sessions":
+                summaries = list_sessions(store_path)
+                listed_ids = {summary.session_id for summary in summaries}
+                if active_session_id not in listed_ids:
+                    summaries.append(SessionSummary(active_session_id))
+                adapter.emit_session_list(
+                    [
+                        {
+                            "id": summary.session_id,
+                            "active": summary.session_id == active_session_id,
+                        }
+                        for summary in summaries
+                    ],
+                    correlation_id=correlation_id,
+                )
+                return
+
+            if payload_type == "delete_session":
+                session_id = normalize_session_id(payload.get("sessionId", ""))
+                if session_id == active_session_id:
+                    adapter.render_error(
+                        "Cannot delete the active session. Start or resume another session first."
+                    )
+                    return
+                if not delete_session(store_path, session_id):
+                    adapter.render_error(f"Session '{session_id}' was not found.")
+                    return
+                adapter.emit_session_deleted(
+                    session_id,
+                    correlation_id=correlation_id,
+                    message="Session deleted.",
+                )
+                return
+
+            if payload_type in {"new_session", "resume_session"}:
+                adapter.render_error(
+                    "Session switching must be started by the frontend transport."
+                )
+                return
+        except (SessionStoreError, ValueError, OSError) as exc:
+            adapter.render_error(f"Session operation failed: {exc}")
+
+    return handle
 
 
 def _default_graph() -> Any:

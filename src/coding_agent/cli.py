@@ -78,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog=(
             "Run 'hashcode' with no command inside a project directory to "
-            "start the interactive agent. Run 'hashcode setup' first to "
+            "start the OpenTUI agent. Run 'hashcode setup' first to "
             "configure your API keys."
         ),
     )
@@ -98,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     session_group.add_argument(
         "--new-session",
         action="store_true",
-        help="start a new persistent session and print its ID",
+        help="start a new persistent session",
     )
     session_group.add_argument(
         "--list-sessions",
@@ -288,9 +288,7 @@ def _run_interactive_agent(
     config = session.config
     if session.persist:
         if session.existing_session:
-            presenter.command_output(
-                f"Resuming session {thread_id}.", style="muted"
-            )
+            presenter.command_output(f"Resuming session {thread_id}.", style="muted")
         else:
             presenter.command_output(
                 f"Session {thread_id}  ·  resume with: hashcode --session {thread_id}",
@@ -367,10 +365,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
     if not getattr(args, "command", None):
-        return _run_interactive_agent(
-            session_id=session_id,
-            new_session=bool(getattr(args, "new_session", False)),
-        )
+        from .opentui_launcher import main as launch_opentui
+
+        launch_args: list[str] = []
+        if session_id is not None:
+            launch_args.extend(("--session", session_id))
+        elif getattr(args, "new_session", False):
+            launch_args.append("--new-session")
+        return launch_opentui(launch_args)
     handler = getattr(args, "handler", None)
     if handler is None:
         parser.print_help()

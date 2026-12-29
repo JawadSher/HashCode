@@ -1,0 +1,109 @@
+name: Windows ARM64 OpenTUI renderer smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-arm64-smoke.yml"
+      - "ui/**"
+  pull_request:
+    paths:
+      - ".github/workflows/windows-arm64-smoke.yml"
+      - "ui/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-arm64-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  renderer-smoke:
+    name: Native Windows ARM64 renderer smoke
+    runs-on: windows-11-vs2026-arm
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Verify native ARM64 runner and initialize evidence log
+        shell: pwsh
+        run: |
+          $osArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          $processArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
+          $runnerArchitecture = $env:RUNNER_ARCH
+          $log = Join-Path $env:RUNNER_TEMP 'windows-arm64-renderer-smoke.log'
+          "workflow_run_id=$env:GITHUB_RUN_ID" | Set-Content -LiteralPath $log
+          "runner_image=windows-11-vs2026-arm" | Add-Content -LiteralPath $log
+          "runner_arch=$runnerArchitecture" | Add-Content -LiteralPath $log
+          "os_architecture=$osArchitecture" | Add-Content -LiteralPath $log
+          "process_architecture=$processArchitecture" | Add-Content -LiteralPath $log
+          Write-Host "Runner architecture: $runnerArchitecture"
+          Write-Host "OS architecture: $osArchitecture"
+          Write-Host "Process architecture: $processArchitecture"
+          if ($runnerArchitecture -ne 'ARM64' -or $osArchitecture -ne 'Arm64' -or $processArchitecture -ne 'Arm64') {
+            throw 'This job requires a native Windows ARM64 runner; x64 and emulated processes are not accepted.'
+          }
+          "ARM64_SMOKE_LOG=$log" >> $env:GITHUB_ENV
+
+      - name: Provision pinned Bun ARM64 and verify checksum
+        shell: pwsh
+        run: |
+          $env:HASHCODE_BUN_HOME = Join-Path $env:RUNNER_TEMP 'hashcode-bun-arm64'
+          Start-Transcript -Path $env:ARM64_SMOKE_LOG -Append | Out-Null
+          try {
+            $bunOutput = & .\ui\scripts\ensure-bun.ps1 -Diagnostics
+            $bunPath = ([string]($bunOutput | Select-Object -Last 1)).Trim()
+            if (-not (Test-Path -LiteralPath $bunPath -PathType Leaf)) {
+              throw "Pinned Bun executable was not found at '$bunPath'."
+            }
+            $bunVersion = (& $bunPath --version).Trim()
+            Write-Host "bun_path=$bunPath"
+            Write-Host "bun_version=$bunVersion"
+            if ($bunVersion -ne '1.5.0') {
+              throw "Expected Bun 1.5.0, received '$bunVersion'."
+            }
+          }
+          finally {
+            Stop-Transcript | Out-Null
+          }
+          $evidence = Get-Content -LiteralPath $env:ARM64_SMOKE_LOG -Raw
+          if ($evidence -notmatch 'bun-windows-aarch64\.zip' -or $evidence -notmatch '57487677cf4310a3770b6eab8758611cb267a40b50df5f13eefd0bcdff2e42c5' -or $evidence -notmatch 'Bun archive checksum: verified') {
+            throw 'The bootstrap log does not prove use and verification of the pinned ARM64 Bun asset.'
+          }
+
+      - name: Install locked frontend dependencies and run renderer smoke
+        shell: pwsh
+        run: |
+          $bunPath = Join-Path (Join-Path $env:RUNNER_TEMP 'hashcode-bun-arm64') 'bun-1.5.0\bun.exe'
+          Push-Location ui
+          try {
+            $installOutput = & $bunPath install --frozen-lockfile 2>&1
+            $installExitCode = $LASTEXITCODE
+            $installOutput | Tee-Object -FilePath $env:ARM64_SMOKE_LOG -Append
+            if ($installExitCode -ne 0) {
+              throw "Frozen Bun dependency installation failed with exit code $installExitCode."
+            }
+            $smokeOutput = & $bunPath run smoke 2>&1
+            $smokeExitCode = $LASTEXITCODE
+            $smokeOutput | Tee-Object -FilePath $env:ARM64_SMOKE_LOG -Append
+            if ($smokeExitCode -ne 0) {
+              throw "OpenTUI renderer smoke failed with exit code $smokeExitCode."
+            }
+            if (($smokeOutput -join "`n") -notmatch 'OpenTUI renderer smoke PASS') {
+              throw 'Renderer smoke exited without its required PASS marker.'
+            }
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Upload architecture, Bun, and renderer smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64-renderer-smoke-${{ github.run_id }}
+          path: ${{ runner.temp }}/windows-arm64-renderer-smoke.log
+          if-no-files-found: error
+          retention-days: 30

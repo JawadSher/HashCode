@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from coding_agent.cli import main
+from coding_agent.cli import _run_interactive_agent
 from coding_agent.events import (
     emit_debug,
     emit_event,
@@ -150,7 +150,7 @@ class EventLogTests(unittest.TestCase):
             ),
             redirect_stdout(io.StringIO()),
         ):
-            main()
+            _run_interactive_agent()
 
         completions = [
             event for event in self._events() if event["type"] == "final_completion"

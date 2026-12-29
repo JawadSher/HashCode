@@ -402,17 +402,17 @@ Change to any project directory and run:
 hashcode
 ```
 
-HashCode starts its terminal interface in the current directory, detects the project, and distinguishes casual conversation from project work. Run `hashcode --help` for all options.
+HashCode starts its OpenTUI interface in the current directory, detects the project, and distinguishes casual conversation from project work. The OpenTUI runtime is provisioned automatically on supported Windows systems. Run `hashcode --help` for all options.
 
 ### Command reference
 
 | Command | Purpose |
 |---|---|
-| `hashcode` | Start the interactive agent in the current directory |
+| `hashcode` | Start the OpenTUI interactive agent in the current directory |
 | `hashcode --version` / `hashcode -V` | Show the installed version |
 | `hashcode --help` / `hashcode -h` | Show usage and commands |
 | `hashcode --session <id>` | Resume or create a persistent session with this ID |
-| `hashcode --new-session` | Start a new persistent session and print its ID |
+| `hashcode --new-session` | Start a new persistent session |
 | `hashcode --list-sessions` | List persisted session IDs and exit |
 | `hashcode --delete-session <id>` | Delete one persisted session and exit |
 | `hashcode setup` | Guide configuration of `GROQ_API_KEY` and `TAVILY_API_KEY` |

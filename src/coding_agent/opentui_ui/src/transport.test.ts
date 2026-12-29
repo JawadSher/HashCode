@@ -125,6 +125,108 @@ describe("resolveBackendWorkingDirectory", () => {
 });
 
 describe("TransportClient graceful shutdown", () => {
+  it("restarts the backend with persistent new and resume session arguments", async () => {
+    const stderr: string[] = [];
+    const events: BackendEvent[] = [];
+    const script = `
+let sequence = 0;
+let buffer = "";
+process.stderr.write("backend-args:" + process.argv.slice(1).filter((arg) => arg !== "--").join("|") + "\\n");
+function send(payload, correlationId) {
+  const frame = {
+    version: 1,
+    sequence: sequence++,
+    messageId: "session-backend-" + sequence,
+    payload,
+    ...(correlationId ? { correlationId } : {}),
+  };
+  process.stdout.write(JSON.stringify(frame) + "\\n");
+}
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let newline = buffer.indexOf("\\n");
+  while (newline !== -1) {
+    const frame = JSON.parse(buffer.slice(0, newline));
+    buffer = buffer.slice(newline + 1);
+    if (frame.payload.type === "shutdown") {
+      send({ type: "shutdown_ack", reason: "switching" }, frame.messageId);
+      setTimeout(() => process.exit(0), 10);
+    } else if (frame.payload.type === "list_sessions") {
+      send({ type: "session_list", sessions: [] }, frame.messageId);
+    }
+    newline = buffer.indexOf("\\n");
+  }
+});
+`;
+    const client = nodeClient(script, {
+      backendArgs: ["-e", script, "--"],
+      onEvent: (event) => events.push(event),
+      onStderr: (text) => stderr.push(text),
+      shutdownTimeoutMs: 1000,
+    });
+
+    await client.start();
+    await client.sendNewSession();
+    await waitFor(() => stderr.join("").includes("backend-args:--new-session"));
+    await waitFor(() => events.filter((event) => event.type === "session_list").length >= 1);
+    await client.sendResumeSession("saved-session-1");
+    await waitFor(() =>
+      stderr.join("").includes("--session|saved-session-1"),
+    );
+    await waitFor(() => events.filter((event) => event.type === "session_list").length >= 2);
+    await client.shutdown("test complete");
+
+    expect(stderr.join("")).toContain("--new-session");
+    expect(stderr.join("")).toContain("--session|saved-session-1");
+    expect(events.filter((event) => event.type === "session_list")).toHaveLength(2);
+  });
+
+  it("rejects session switching while the graph is active", async () => {
+    const errors: string[] = [];
+    const script = `
+let sequence = 0;
+let buffer = "";
+function send(payload, correlationId) {
+  const frame = {
+    version: 1,
+    sequence: sequence++,
+    messageId: "busy-backend-" + sequence,
+    payload,
+    ...(correlationId ? { correlationId } : {}),
+  };
+  process.stdout.write(JSON.stringify(frame) + "\\n");
+}
+send({ type: "status", status: "thinking" });
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let newline = buffer.indexOf("\\n");
+  while (newline !== -1) {
+    const frame = JSON.parse(buffer.slice(0, newline));
+    buffer = buffer.slice(newline + 1);
+    if (frame.payload.type === "shutdown") {
+      send({ type: "shutdown_ack" }, frame.messageId);
+      setTimeout(() => process.exit(0), 10);
+    }
+    newline = buffer.indexOf("\\n");
+  }
+});
+`;
+    const client = nodeClient(script, {
+      onError: (error) => errors.push(error.message),
+      shutdownTimeoutMs: 1000,
+    });
+    await client.start();
+    await waitFor(() => client.getState().status === "thinking");
+
+    await expect(client.sendNewSession()).rejects.toThrow(
+      "Cannot switch sessions while a task is active.",
+    );
+    expect(errors).toContain("Cannot switch sessions while a task is active.");
+    await client.shutdown("test complete");
+  });
+
   it("sends shutdown, waits for the correlated ack and exit, and is idempotent", async () => {
     const events: BackendEvent[] = [];
     const statuses: string[] = [];

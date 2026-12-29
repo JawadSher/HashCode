@@ -98,10 +98,10 @@ and the restored `PS D:\HashCode>` prompt after the application closed. See
 ## Active task
 
 TASK-029 (Perform Windows Terminal end-to-end validation of installed
-distribution) is IN_PROGRESS as of 2026-12-29. Started after TASK-028 was
-marked DONE. The deterministic installed-distribution E2E fixture and harness
-are the first implementation step; genuine Windows Terminal interaction evidence
-and the full checklist remain pending. Do not start TASK-030 or TASK-031.
+distribution) is DONE based on the user's report that the corrected installed
+Windows Terminal interaction checklist passed. TASK-030 (switch the default
+interactive `hashcode` launch to OpenTUI) is BLOCKED pending the user's later
+installed default-entrypoint check. TASK-031 is IN_PROGRESS.
 
 ### 2026-12-28 lifecycle update
 
@@ -139,7 +139,7 @@ show HashCode running with `/exit` in the composer and the restored
 claimed from the screenshots; process cleanup, backend acknowledgement, forced
 termination, and `$LASTEXITCODE` are not claimed from them.
 
-### 2026-12-29 TASK-029 started
+### 2026-12-29 TASK-029 start checkpoint (historical)
 
 TASK-029 is IN_PROGRESS. TASK-028 is DONE and its manual record remains scoped
 to UI closure and return to the PowerShell prompt. TASK-029 must run the
@@ -152,8 +152,25 @@ remains unchanged.
 
 `tests/test_installed_backend_e2e.py` passes against the previously verified
 wheel venv from the external project directory. It verifies installed package
-origin, the real LangGraph backend's deterministic fake response through JSONL,
-a correlated `shutdown_ack`, and backend exit 0. This backend-only probe does
-not cover the installed frontend, full tool/permission/approval/undo/session
-workflows, genuine Windows Terminal interaction, or child-process cleanup.
-TASK-029 remains IN_PROGRESS; do not advance to TASK-030 or TASK-031.
+origin, the real LangGraph backend's run and tool approvals, a successful
+`create_file` call, confirmed `/undo` rollback, final report, correlated
+`shutdown_ack`, and backend exit 0. This backend-only probe was followed by the
+user's report that the corrected installed Windows Terminal interaction passed,
+including create-file completion and session creation/deletion. The user did
+not provide a final transcript, terminal version, exact `$LASTEXITCODE`, or
+process inventory; those details are not claimed. TASK-029 is DONE based on
+the user's completion report. The TASK-014 board/spec inconsistency remains
+unrelated. TASK-030 is now active; TASK-031 remains TODO.
+
+### 2026-12-29 TASK-030 started
+
+The first implementation increment routes no-command `hashcode` through the
+OpenTUI launcher and forwards `--session`/`--new-session` into the backend.
+The 96-test focused Python set, frontend typecheck, and all 155 Vitest tests
+pass. A fresh wheel and all 56 dependencies installed offline; installed
+version/help and mocked dispatch checks passed outside the checkout. The full
+Python suite ran 723 tests with 2 skips and one PyPI socket-access setup error.
+The user deferred TASK-030's remaining installed default-entrypoint check.
+TASK-030 is BLOCKED, not DONE. TASK-031 is now active because TASK-002,
+TASK-026, and TASK-027 are DONE. A native ARM64 renderer workflow was added;
+its genuine hosted run is still required.

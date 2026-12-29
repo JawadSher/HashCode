@@ -13,6 +13,7 @@ Stdout carries only JSONL protocol frames; diagnostics go to stderr.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 
@@ -47,7 +48,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    effective_argv = list(sys.argv[1:] if argv is None else argv)
+    if not effective_argv:
+        session_id = os.environ.get("HASHCODE_BACKEND_SESSION_ID")
+        new_session = os.environ.get("HASHCODE_BACKEND_NEW_SESSION") == "1"
+        if session_id:
+            effective_argv.extend(("--session", session_id))
+        elif new_session:
+            effective_argv.append("--new-session")
+    args = parser.parse_args(effective_argv)
     from .runtime import BackendOptions, run_backend
 
     return run_backend(

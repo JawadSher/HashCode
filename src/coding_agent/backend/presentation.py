@@ -372,6 +372,33 @@ class JsonlPresentation:
             correlation_id=correlation_id,
         )
 
+    def emit_session_list(
+        self,
+        sessions: Sequence[Mapping[str, Any]],
+        *,
+        correlation_id: str,
+    ) -> dict[str, Any]:
+        """Return lightweight session metadata for one list request."""
+        return self._emit(
+            {"type": "session_list", "sessions": [dict(item) for item in sessions]},
+            correlation_id=correlation_id,
+        )
+
+    def emit_session_deleted(
+        self,
+        session_id: str,
+        *,
+        correlation_id: str,
+        message: str | None = None,
+    ) -> dict[str, Any]:
+        """Acknowledge deletion of a persisted session."""
+        payload: dict[str, Any] = {
+            "type": "session_deleted",
+            "sessionId": _required_text(session_id, "session"),
+        }
+        _add_optional(payload, "message", message)
+        return self._emit(payload, correlation_id=correlation_id)
+
     def emit_shutdown_ack(
         self,
         *,

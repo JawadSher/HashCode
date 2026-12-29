@@ -130,6 +130,116 @@ class _FakeBunRunResult:
 
 
 class OpenTuiPackagingTests(unittest.TestCase):
+    def test_launcher_forwards_initial_session_selection_to_backend_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            frontend = root / "frontend"
+            frontend.mkdir()
+            bun = root / "bun.exe"
+            with (
+                patch.object(opentui_launcher.os, "name", "nt"),
+                patch.object(opentui_launcher.Path, "cwd", return_value=root),
+                patch.object(
+                    opentui_launcher, "_cache_root", return_value=root / "cache"
+                ),
+                patch.object(opentui_launcher, "ensure_bun", return_value=bun),
+                patch.object(
+                    opentui_launcher, "prepare_frontend", return_value=frontend
+                ),
+                patch.object(
+                    opentui_launcher.subprocess,
+                    "run",
+                    side_effect=[
+                        subprocess.CompletedProcess([], 0),
+                        subprocess.CompletedProcess([], 9),
+                    ],
+                ) as run,
+                patch.dict(
+                    os.environ,
+                    {
+                        "HASHCODE_BACKEND_NEW_SESSION": "1",
+                        "HASHCODE_BACKEND_SESSION_ID": "stale-id",
+                    },
+                    clear=False,
+                ),
+            ):
+                self.assertEqual(opentui_launcher.main(["--session", "resume-1"]), 9)
+
+            environment = run.call_args_list[0].kwargs["env"]
+            self.assertEqual(environment["HASHCODE_BACKEND_SESSION_ID"], "resume-1")
+            self.assertNotIn("HASHCODE_BACKEND_NEW_SESSION", environment)
+            self.assertEqual(
+                run.call_args_list[0].args[0],
+                [str(bun), "install", "--frozen-lockfile"],
+            )
+
+    def test_launcher_forwards_new_session_selection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            frontend = root / "frontend"
+            frontend.mkdir()
+            with (
+                patch.object(opentui_launcher.os, "name", "nt"),
+                patch.object(opentui_launcher.Path, "cwd", return_value=root),
+                patch.object(opentui_launcher, "_cache_root", return_value=root / "cache"),
+                patch.object(opentui_launcher, "ensure_bun", return_value=root / "bun.exe"),
+                patch.object(opentui_launcher, "prepare_frontend", return_value=frontend),
+                patch.object(
+                    opentui_launcher.subprocess,
+                    "run",
+                    side_effect=[
+                        subprocess.CompletedProcess([], 0),
+                        subprocess.CompletedProcess([], 0),
+                    ],
+                ) as run,
+            ):
+                self.assertEqual(opentui_launcher.main(["--new-session"]), 0)
+
+        environment = run.call_args_list[0].kwargs["env"]
+        self.assertEqual(environment["HASHCODE_BACKEND_NEW_SESSION"], "1")
+        self.assertNotIn("HASHCODE_BACKEND_SESSION_ID", environment)
+
+    def test_launcher_reports_missing_frontend_assets_without_running_bun(self):
+        with (
+            patch.object(opentui_launcher.os, "name", "nt"),
+            patch.object(opentui_launcher, "_cache_root", return_value=Path("cache")),
+            patch.object(
+                opentui_launcher,
+                "prepare_frontend",
+                side_effect=RuntimeError(
+                    "Packaged OpenTUI frontend assets were not found"
+                ),
+            ),
+            patch.object(opentui_launcher, "ensure_bun") as ensure_bun,
+            patch.object(
+                opentui_launcher.sys, "stderr", new_callable=io.StringIO
+            ) as stderr,
+        ):
+            self.assertEqual(opentui_launcher.main([]), 1)
+        ensure_bun.assert_not_called()
+        self.assertIn("Reinstall HashCode", stderr.getvalue())
+
+    def test_launcher_reports_bun_provision_failure_without_traceback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            frontend = Path(temp) / "frontend"
+            frontend.mkdir()
+            with (
+                patch.object(opentui_launcher.os, "name", "nt"),
+                patch.object(opentui_launcher, "_cache_root", return_value=Path(temp)),
+                patch.object(opentui_launcher, "prepare_frontend", return_value=frontend),
+                patch.object(
+                    opentui_launcher,
+                    "ensure_bun",
+                    side_effect=RuntimeError("download failed"),
+                ),
+                patch.object(
+                    opentui_launcher.sys, "stderr", new_callable=io.StringIO
+                ) as stderr,
+            ):
+                self.assertEqual(opentui_launcher.main([]), 1)
+        self.assertIn("Unable to provision the pinned Bun runtime", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
+
     def test_bun_assets_are_pinned_and_x64_hash_matches_documented_release(self):
         self.assertEqual(opentui_launcher.BUN_VERSION, "1.5.0")
         self.assertEqual(

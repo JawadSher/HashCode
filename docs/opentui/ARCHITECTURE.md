@@ -1,20 +1,20 @@
 # OpenTUI Migration Architecture
 
-This document separates the **verified current architecture** from the
-**target architecture**. Nothing under "Target architecture" is implemented
-unless it also appears under "Current implemented state".
+This document describes the current implementation; unverified installed
+wheel behavior remains identified as pending validation.
 
-## Current implemented state (updated through TASK-010)
+## Current implemented state (updated through TASK-030 implementation)
 
 ### Runtime and entrypoint
 
 - Python package: `coding_agent`, version `1.0.0`, requires Python >= 3.14.
 - Console scripts: `hashcode` and `coding-agent` both point to
   `coding_agent.cli:main` (`pyproject.toml`).
-- No-argument CLI calls `_run_interactive_agent` in
-  `src/coding_agent/cli.py`, which renders the header and session notices
-  through the active presenter (legacy Rich adapter by default) and invokes the
-  compiled LangGraph application in a synchronous loop.
+- No-command `hashcode` and `coding-agent` invocations route through
+  `opentui_launcher.main` in `src/coding_agent/cli.py`. The launcher provisions
+  pinned Bun and starts the packaged OpenTUI frontend; its Python child runs
+  `coding_agent.backend`. The legacy `_run_interactive_agent` remains available
+  for compatibility tests, but normal interactive launch no longer calls it.
 - Existing CLI flags include `--version`, `--session`, `--new-session`,
   `--list-sessions`, `--delete-session`, plus `setup`, `update`, and
   `uninstall` subcommands.
@@ -415,7 +415,8 @@ unless it also appears under "Current implemented state".
   `hashcode-opentui` entrypoint. The launcher provisions pinned Bun 1.5.0 in
   a per-user cache, checksum verifies downloads, copies frontend assets into
   the cache, runs locked dependency installation, and launches `bun run start`.
-- Default `hashcode` behavior remains unchanged.
+- At TASK-028 completion the default `hashcode` behavior remained unchanged;
+  TASK-030 now routes no-command launches through OpenTUI.
 - Downloads use bounded urllib streaming with connect/read timeouts, an overall
   deadline, progress and byte counts, content-length/SHA256 validation, limited
   retries, partial cleanup, and atomic promotion. A verified Bun is staged and
@@ -473,11 +474,11 @@ unless it also appears under "Current implemented state".
   (unchanged reducer tests). Node 20 remains sufficient for typecheck/Vitest,
   but renderer execution requires Bun (or Node >= 26.4.0 with ESM/FFI).
 - Windows ARM64 native renderer execution is still not validated on this x64
-  host; genuine ARM64 CI verification is tracked as future task TASK-031, and
-  no ARM64 support is claimed until it passes. Runtime bundling into the Python
-  wheel/installer remains TASK-028 (dependency TASK-002 now satisfied), and
-  installed-distribution validation remains TASK-029. The default `hashcode` CLI
-  is still unchanged.
+  host. TASK-031 now has a native GitHub-hosted ARM64 workflow, but no run has
+  completed and no ARM64 support is claimed. Runtime bundling into the Python
+  wheel/installer is recorded under TASK-028; installed-distribution validation
+  is recorded under TASK-029. The TASK-030 default CLI switch is implemented in
+  source but remains BLOCKED pending a user-run installed-wheel check.
 
 ### JSONL protocol contract implemented by TASK-003
 
