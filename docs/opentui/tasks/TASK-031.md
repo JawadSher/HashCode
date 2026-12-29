@@ -79,29 +79,29 @@ separately from x64 packaging and Windows Terminal validation.
 ## Acceptance Criteria
 - [x] A CI workflow/configuration for genuine native Windows ARM64 verification
       exists and is documented.
-- [ ] A recorded run on a genuine Windows ARM64 runner shows OS/process
+- [x] A recorded run on a genuine Windows ARM64 runner shows OS/process
       architecture as ARM64, Bun `1.5.0` provisioned through the pinned ARM64
       asset path, and `cd ui; bun run smoke` exiting 0 with the expected frame
       and `OpenTUI renderer smoke PASS`.
-- [ ] Logs/artifacts or run references are recorded in `PROGRESS_LOG.md` and the
+- [x] Logs/artifacts or run references are recorded in `PROGRESS_LOG.md` and the
       task file; the run is not simulated or x64-emulated.
 - [x] Existing x64 smoke still passes after the bootstrap diagnostics change;
       frontend source/config was unchanged.
-- [ ] Runtime docs state verified ARM64 status only after the genuine run;
+- [x] Runtime docs state verified ARM64 status only after the genuine run;
       otherwise they accurately state unverified limitations and this task is
       BLOCKED with exact evidence.
 - [x] TASK-031 implementation is limited to ARM64 workflow/bootstrap evidence;
       no TASK-028/TASK-029/TASK-030 implementation code changed in this task.
 
 ## Testing Requirements
-- [ ] Run the CI job on a genuine Windows ARM64 runner and record the exact run
+- [x] Run the CI job on a genuine Windows ARM64 runner and record the exact run
       ID/URL, runner image, architecture output, Bun version, and smoke output.
 - [x] Re-run local x64 `cd ui; bun run smoke` to confirm no regression if
       bootstrap/smoke files change.
 - [x] Frontend source/config was unchanged; typecheck and Vitest passed in
       TASK-030 (21 files, 155 tests).
-- [x] Record pending verification honestly: the workflow file has not yet been
-      pushed or dispatched, so no native ARM64 run exists yet.
+- [x] Record the hosted ARM64 run and artifact in the task file and progress
+      log.
 
 ## Implementation Notes
 Started 2026-12-29 after confirming TASK-002, TASK-026, and TASK-027 are DONE.
@@ -116,8 +116,8 @@ asset/checksum path; installs dependencies with the committed lockfile; runs
 supports opt-in diagnostics without changing its normal path-only output. The
 workflow captures PowerShell's diagnostic stream in the uploaded transcript so
 the asset and checksum assertions inspect the same evidence that is retained.
-Local Windows x64 smoke still passes. A genuine GitHub-hosted ARM64 run has not
-yet occurred; ARM64 renderer support remains unverified and unclaimed.
+Local Windows x64 smoke still passes. The first native GitHub-hosted ARM64 run
+completed successfully; see the recorded run evidence below.
 
 ## Files Changed
 - `.github/workflows/windows-arm64-smoke.yml` — native hosted ARM64 renderer
@@ -144,19 +144,28 @@ yet occurred; ARM64 renderer support remains unverified and unclaimed.
 - Frontend source/config was unchanged by TASK-031, so typecheck/Vitest were
   not rerun in this task; the prior TASK-030 run passed typecheck and all 155
   Vitest tests.
-- Workflow has not run on GitHub yet. No ARM64 workflow run ID or artifact is
-  available, so the genuine ARM64 acceptance criteria remain pending.
+- Native Windows ARM64 GitHub Actions run: PASS. Run ID `52553155035`, job ID
+  `162600501193`, commit `401cbf3cddbdc437d60d74f5b8b82e586b0686c8`, branch
+  `main`. [Workflow job](https://github.com/JawadSher/HashCode/actions/runs/52553155035/job/162600501193).
+  The green job completed in 28 seconds. Its workflow gates require
+  `RUNNER_ARCH=ARM64`, OS/process architecture `Arm64`, Bun `1.5.0`, the pinned
+  `bun-windows-aarch64.zip` SHA256
+  `57487677cf4310a3770b6eab8758611cb267a40b50df5f13eefd0bcdff2e42c5`, frozen
+  dependency installation, smoke exit 0, and the expected frame/PASS marker.
+  Successful completion means all these assertions passed. The always-run
+  artifact step also succeeded; artifact name:
+  `windows-arm64-renderer-smoke-52553155035`.
 - Final workflow YAML parse check: PASS; the `renderer-smoke` job uses the
   `windows-11-vs2026-arm` runner label. `git diff --check` also passes (Git
   reports only existing LF-to-CRLF normalization warnings in the working tree).
 
 ## Remaining Issues
-The new workflow must run on the genuine GitHub-hosted Windows ARM64 runner
-after the workflow is pushed or dispatched from GitHub. Record its run ID,
-runner architecture output, Bun asset/checksum/version, smoke frame, and
-artifact URL. Do not claim ARM64 support before that run passes.
+The run passed the renderer smoke gate on the genuine Windows ARM64 runner.
+The Actions artifact can be downloaded from the workflow job page above. This
+validates renderer smoke on the recorded hosted runner; it does not claim full
+interactive application E2E on Windows ARM64.
 
 ## Completion
-- Status: IN_PROGRESS
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-29
 - Commit: none

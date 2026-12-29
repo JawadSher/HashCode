@@ -38,11 +38,11 @@ instruction.
 | TASK-028 | Bundle OpenTUI runtime and update packaging/installer for Windows | F | TASK-002, TASK-026 | DONE |
 | TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | F | TASK-015, TASK-026, TASK-027, TASK-028 | DONE |
 | TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | F | TASK-029 | BLOCKED |
-| TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | IN_PROGRESS |
+| TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | DONE |
 
 Historical status notes below describe earlier checkpoints and are superseded
 by the dated completion/transition records that follow. Current canonical
-status: TASK-028 DONE; TASK-029 DONE; TASK-030 BLOCKED; TASK-031 IN_PROGRESS.
+status: TASK-028 DONE; TASK-029 DONE; TASK-030 BLOCKED; TASK-031 DONE.
 
 2026-12-28 update: Bug A (`command_result.exit` -> idempotent shutdown lifecycle
 that shuts down the backend before destroying/awaiting the renderer) and Bug B
@@ -58,7 +58,7 @@ correlated `shutdown_ack`, backend exit 0, one renderer teardown, and cleared
 handles. At that checkpoint TASK-028 awaited manual Windows Terminal evidence;
 the later dated completion record below supersedes that status.
 
-2026-12-29: TASK-028 is DONE. The user performed manual `/exit` verification in a genuine Windows PowerShell / Windows Terminal session; screenshots show the running composer with `/exit` entered and the restored `PS D:\HashCode>` prompt after the UI closed. Child-process cleanup, correlated `shutdown_ack`, graceful backend termination, and exact `$LASTEXITCODE` are not claimed from screenshots alone (automated lifecycle probes verified ack/exit 0/cleanup separately). Windows ARM64 remains unverified; TASK-031 remains TODO.
+2026-12-29: TASK-028 is DONE. The user performed manual `/exit` verification in a genuine Windows PowerShell / Windows Terminal session; screenshots show the running composer with `/exit` entered and the restored `PS D:\HashCode>` prompt after the UI closed. Child-process cleanup, correlated `shutdown_ack`, graceful backend termination, and exact `$LASTEXITCODE` are not claimed from screenshots alone (automated lifecycle probes verified ack/exit 0/cleanup separately). At this checkpoint Windows ARM64 remained unverified and TASK-031 was TODO; the later TASK-031 completion entry supersedes this status.
 
 2026-12-29: TASK-029 started (IN_PROGRESS) after TASK-028 completion. Initial focus is the deterministic installed-distribution E2E fixture and harness; dynamic Windows Terminal interaction evidence is still required and must not be inferred from automated tests alone.
 
@@ -91,7 +91,15 @@ genuine Windows Terminal run through installed `hashcode` with no arguments,
 including a fake-LLM turn and clean exit.
 
 2026-12-29: The user deferred TASK-030's final default-CLI Windows Terminal
-check. TASK-030 is BLOCKED and not marked DONE. TASK-031 is active because its
+check. TASK-030 is BLOCKED and not marked DONE. TASK-031 was active because its
 dependencies TASK-002, TASK-026, and TASK-027 are DONE. Added a native ARM64
-renderer-smoke workflow using `windows-11-vs2026-arm`; its genuine hosted run is
-still required before TASK-031 can finish or ARM64 support can be claimed.
+renderer-smoke workflow using `windows-11-vs2026-arm`; at this checkpoint its
+genuine hosted run was still required. The later TASK-031 completion entry
+records that run.
+
+2026-12-29: TASK-031 native Windows ARM64 renderer smoke passed in GitHub
+Actions run `52553155035`, job `162600501193`, on commit
+`401cbf3cddbdc437d60d74f5b8b82e586b0686c8` (`main`). The workflow's native
+architecture, pinned Bun ARM64 checksum/version, frozen install, smoke PASS,
+and artifact upload gates all succeeded. TASK-031 is DONE; full interactive
+Windows ARM64 E2E is outside this task's renderer smoke acceptance criteria.

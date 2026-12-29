@@ -434,8 +434,9 @@ wheel behavior remains identified as pending validation.
   HTTP response, redirect, or TLS handshake occurs. An installed wheel was
   inspected outside the checkout and exposes its entrypoint/assets, but the
   frontend did not launch because the fresh environment lacked
-  `prompt_toolkit` and PyPI TCP access is denied. Windows ARM64 is unverified;
-  no support claim is made.
+  `prompt_toolkit` and PyPI TCP access is denied. At this TASK-028 verification
+  checkpoint Windows ARM64 had not yet been verified; TASK-031 later records
+  the successful native renderer smoke run.
 - Follow-up: the user supplied the official x64 archive (81,664,439 bytes),
   whose SHA256 matches the pin. The launcher provisioned from an empty isolated
   cache using those exact bytes served locally, reused the runtime on a second
@@ -473,12 +474,17 @@ wheel behavior remains identified as pending validation.
 - `cd ui; npx tsc --noEmit` -> exit 0; `cd ui; npx vitest run` -> 3 tests pass
   (unchanged reducer tests). Node 20 remains sufficient for typecheck/Vitest,
   but renderer execution requires Bun (or Node >= 26.4.0 with ESM/FFI).
-- Windows ARM64 native renderer execution is still not validated on this x64
-  host. TASK-031 now has a native GitHub-hosted ARM64 workflow, but no run has
-  completed and no ARM64 support is claimed. Runtime bundling into the Python
-  wheel/installer is recorded under TASK-028; installed-distribution validation
-  is recorded under TASK-029. The TASK-030 default CLI switch is implemented in
-  source but remains BLOCKED pending a user-run installed-wheel check.
+- Windows ARM64 native renderer smoke passed on GitHub-hosted runner
+  `windows-11-vs2026-arm` in run `52553155035` (job `162600501193`, commit
+  `401cbf3cddbdc437d60d74f5b8b82e586b0686c8`). The workflow verified native
+  ARM64 OS/process architecture, Bun `1.5.0` from the pinned ARM64 asset and
+  checksum, frozen frontend dependencies, and the expected renderer smoke frame
+  with exit 0. This validates the renderer smoke gate; it does not represent a
+  full interactive Windows ARM64 application E2E. Runtime bundling into the
+  Python wheel/installer is recorded under TASK-028; installed-distribution
+  validation is recorded under TASK-029. The TASK-030 default CLI switch is
+  implemented in source but remains BLOCKED pending a user-run installed-wheel
+  check.
 
 ### JSONL protocol contract implemented by TASK-003
 

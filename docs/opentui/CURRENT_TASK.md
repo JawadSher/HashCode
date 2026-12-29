@@ -101,7 +101,8 @@ TASK-029 (Perform Windows Terminal end-to-end validation of installed
 distribution) is DONE based on the user's report that the corrected installed
 Windows Terminal interaction checklist passed. TASK-030 (switch the default
 interactive `hashcode` launch to OpenTUI) is BLOCKED pending the user's later
-installed default-entrypoint check. TASK-031 is IN_PROGRESS.
+installed default-entrypoint check. TASK-031 is DONE after its native Windows
+ARM64 renderer smoke passed in GitHub Actions.
 
 ### 2026-12-28 lifecycle update
 
@@ -125,8 +126,8 @@ teardown, and cleared handles.
 
 Historical status as of 2026-12-28: TASK-028 was **BLOCKED** on the genuine Windows Terminal manual `/exit`
 verification (UI close, terminal restore, actual `$LASTEXITCODE`, process
-cleanup) because genuine Windows Terminal interaction is unavailable here.
-Windows ARM64 remains unverified. A pre-existing narrow startup input race
+cleanup) because genuine Windows Terminal interaction was unavailable here.
+At that checkpoint Windows ARM64 remained unverified. A pre-existing narrow startup input race
 (backend emits `hello` before the graph worker registers composer input) is
 documented as a remaining limitation. TASK-029, TASK-030, and TASK-031 remain
 unstarted at that checkpoint. The dated TASK-028 completion and TASK-029 transition below supersede this status.
@@ -174,3 +175,13 @@ The user deferred TASK-030's remaining installed default-entrypoint check.
 TASK-030 is BLOCKED, not DONE. TASK-031 is now active because TASK-002,
 TASK-026, and TASK-027 are DONE. A native ARM64 renderer workflow was added;
 its genuine hosted run is still required.
+
+### 2026-12-29 TASK-031 completion
+
+Native Windows ARM64 renderer smoke passed on `windows-11-vs2026-arm` in
+[GitHub Actions run 52553155035, job 162600501193](https://github.com/JawadSher/HashCode/actions/runs/52553155035/job/162600501193),
+commit `401cbf3cddbdc437d60d74f5b8b82e586b0686c8` on `main`. The workflow's
+architecture, pinned Bun `1.5.0` ARM64 asset/checksum, frozen install, smoke
+PASS, and artifact upload gates succeeded. TASK-031 is DONE. Full interactive
+Windows ARM64 E2E is not covered by this renderer smoke task. TASK-030 remains
+BLOCKED pending its separate installed default-entrypoint check.
