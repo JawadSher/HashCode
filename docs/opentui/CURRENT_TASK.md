@@ -100,9 +100,9 @@ and the restored `PS D:\HashCode>` prompt after the application closed. See
 TASK-029 (Perform Windows Terminal end-to-end validation of installed
 distribution) is DONE based on the user's report that the corrected installed
 Windows Terminal interaction checklist passed. TASK-030 (switch the default
-interactive `hashcode` launch to OpenTUI) is BLOCKED pending the user's later
-installed default-entrypoint check. TASK-031 is DONE after its native Windows
-ARM64 renderer smoke passed in GitHub Actions.
+interactive `hashcode` launch to OpenTUI) is DONE after the user reported
+completing the installed default-entrypoint check. TASK-031 is DONE after its
+native Windows ARM64 renderer smoke passed in GitHub Actions.
 
 ### 2026-12-28 lifecycle update
 
@@ -183,5 +183,7 @@ Native Windows ARM64 renderer smoke passed on `windows-11-vs2026-arm` in
 commit `401cbf3cddbdc437d60d74f5b8b82e586b0686c8` on `main`. The workflow's
 architecture, pinned Bun `1.5.0` ARM64 asset/checksum, frozen install, smoke
 PASS, and artifact upload gates succeeded. TASK-031 is DONE. Full interactive
-Windows ARM64 E2E is not covered by this renderer smoke task. TASK-030 remains
-BLOCKED pending its separate installed default-entrypoint check.
+Windows ARM64 E2E is not covered by this renderer smoke task. The user then
+reported completing TASK-030's installed default-entrypoint check and requested
+closure. The earlier full Python suite's PyPI setup error and the unreported
+interactive process inventory/exit code remain documented in TASK-030.md.

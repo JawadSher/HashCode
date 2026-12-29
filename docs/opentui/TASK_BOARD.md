@@ -37,12 +37,12 @@ instruction.
 | TASK-027 | Add frontend component and interaction test suite | F | TASK-019, TASK-020, TASK-021, TASK-022, TASK-023, TASK-024, TASK-025, TASK-026 | DONE |
 | TASK-028 | Bundle OpenTUI runtime and update packaging/installer for Windows | F | TASK-002, TASK-026 | DONE |
 | TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | F | TASK-015, TASK-026, TASK-027, TASK-028 | DONE |
-| TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | F | TASK-029 | BLOCKED |
+| TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | F | TASK-029 | DONE |
 | TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | DONE |
 
 Historical status notes below describe earlier checkpoints and are superseded
 by the dated completion/transition records that follow. Current canonical
-status: TASK-028 DONE; TASK-029 DONE; TASK-030 BLOCKED; TASK-031 DONE.
+status: TASK-028 DONE; TASK-029 DONE; TASK-030 DONE; TASK-031 DONE.
 
 2026-12-28 update: Bug A (`command_result.exit` -> idempotent shutdown lifecycle
 that shuts down the backend before destroying/awaiting the renderer) and Bug B
@@ -103,3 +103,10 @@ Actions run `52553155035`, job `162600501193`, on commit
 architecture, pinned Bun ARM64 checksum/version, frozen install, smoke PASS,
 and artifact upload gates all succeeded. TASK-031 is DONE; full interactive
 Windows ARM64 E2E is outside this task's renderer smoke acceptance criteria.
+
+2026-12-29: The user reports completing TASK-030's installed default
+`hashcode.exe` Windows Terminal flow with a deterministic fake response and
+`/exit`, and explicitly requested closure. TASK-030 is marked DONE. The prior
+full Python suite had one PyPI-dependent setup error (WinError 10013), and the
+exact process inventory and `$LASTEXITCODE` were not supplied; these limits are
+recorded in `tasks/TASK-030.md`.

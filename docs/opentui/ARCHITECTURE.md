@@ -483,8 +483,9 @@ wheel behavior remains identified as pending validation.
   full interactive Windows ARM64 application E2E. Runtime bundling into the
   Python wheel/installer is recorded under TASK-028; installed-distribution
   validation is recorded under TASK-029. The TASK-030 default CLI switch is
-  implemented in source but remains BLOCKED pending a user-run installed-wheel
-  check.
+  implemented and the user reports completing its installed default-entrypoint
+  check. TASK-030 is marked DONE; its task record retains the full-suite PyPI
+  setup error and the unreported exact process/exit-code details.
 
 ### JSONL protocol contract implemented by TASK-003
 

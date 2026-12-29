@@ -1,7 +1,7 @@
 # TASK-030: Switch default `hashcode` interactive entrypoint to OpenTUI
 
 ## Status
-BLOCKED
+DONE
 
 ## Objective
 After all integration, frontend, backend, packaging, and Windows validation
@@ -51,11 +51,11 @@ Rich interactive interface no longer used by the normal interactive launch.
   errors and exit codes.
 
 ## Acceptance Criteria
-- [ ] Running `hashcode` with no command starts the OpenTUI application in the
+- [x] Running `hashcode` with no command starts the OpenTUI application in the
       supported installed environment and can complete a real backend turn.
-- [ ] Legacy Rich interactive interface is no longer used by the normal
+- [x] Legacy Rich interactive interface is no longer used by the normal
       interactive launch.
-- [ ] `--version`, session flags, `setup`, `update`, and `uninstall` work and
+- [x] `--version`, session flags, `setup`, `update`, and `uninstall` work and
       are tested.
 - [ ] Full Python/frontend tests and installed Windows validation pass with
       recorded results; unresolved limitations documented.
@@ -64,9 +64,9 @@ Rich interactive interface no longer used by the normal interactive launch.
 ## Testing Requirements
 - [ ] Run full Python suite, full frontend suite, and installed CLI smoke tests
       including setup/update/uninstall/session flag regressions.
-- [ ] Verify no-argument launch reaches OpenTUI and exits cleanly in installed
+- [x] Verify no-argument launch reaches OpenTUI and exits cleanly in installed
       environment.
-- [ ] Record exact commands/results and any environment limitations.
+- [x] Record exact commands/results and any environment limitations.
 
 ## Implementation Notes
 Started 2026-12-29 after the user reported the corrected TASK-029 installed
@@ -128,51 +128,28 @@ Full Python suite from the external wheel venv and external cwd:
   WinError 10013). The remaining tests completed without a reported failure.
 
 ## Remaining Issues
-The installed wheel has not yet been launched through `hashcode` with no
-arguments in a genuine Windows Terminal session. Verify that it opens OpenTUI,
-completes one deterministic fake-LLM backend turn, and exits cleanly. The full
-Python suite's isolated uv tool-install test also remains blocked by PyPI socket
-access; the focused CLI and packaging tests pass. The user asked to defer the
-interactive check and proceed to TASK-031; TASK-030 is BLOCKED until that check
-is completed, and it is not marked DONE.
+The user reports completing the installed `hashcode.exe` Windows Terminal
+procedure: the no-argument default launch, deterministic fake-LM turn, and
+`/exit` flow. The exact `$LASTEXITCODE` and post-exit process inventory were not
+provided and are not claimed. The full Python suite previously ran 723 tests
+with 2 skipped and one setup error because the isolated uv tool install could
+not access PyPI (`black`, WinError 10013); focused CLI/backend/packaging tests
+and the frontend suite passed. This environment limitation is retained in the
+record.
+The user explicitly directed closing TASK-030 as DONE after confirming the
+installed interactive check. The remaining full-suite network setup error and
+missing process/exit-code details are recorded rather than represented as
+passed evidence.
 
-## Pending installed Windows Terminal check
-
-In Windows Terminal PowerShell, from any directory, set the fake fixture and
-run the newly installed default entrypoint. The downloaded Bun archive is
-checksum-checked before reuse in a fresh cache so this test avoids the earlier
-Windows cache rename failure.
-
-```powershell
-$base = 'C:\Users\jawad\AppData\Local\Temp\hashcode-task30-verify-final-venv-20261229'
-$fixture = Join-Path $env:TEMP 'hashcode-task29-fake-llm'
-$project = Join-Path $env:TEMP 'hashcode-task30-default-cli-project'
-New-Item -ItemType Directory -Force $fixture, $project | Out-Null
-Copy-Item 'D:\HashCode\tests\fixtures\task29_fake_llm\sitecustomize.py' (Join-Path $fixture 'sitecustomize.py') -Force
-$env:PYTHONPATH = $fixture
-$env:HASHCODE_TASK29_FAKE_LLM = '1'
-$previousCache = 'C:\Users\jawad\AppData\Local\Temp\hashcode-opentui-provision-7016cccf9c1d4de6a7ebcf6061a614c4'
-$cache = Join-Path $env:TEMP ('hashcode-task30-bun-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory $cache | Out-Null
-$archive = Join-Path $previousCache 'bun-windows-x64.zip'
-if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a0d14cdac6a3b97cb232fa0786fd371f2634241067e3e6b7f0ed73dcb305451') { throw 'Bun archive checksum mismatch; stop and report this.' }
-Copy-Item $archive $cache
-$env:HASHCODE_OPENTUI_CACHE = $cache
-$env:HASHCODE_CONFIG_DIR = Join-Path $env:TEMP 'hashcode-task30-test-config'
-$env:GROQ_API_KEY = ''
-$env:TAVILY_API_KEY = ''
-Set-Location $project
-& (Join-Path $base 'Scripts\hashcode.exe')
-```
-
-Confirm the OpenTUI welcome screen appears, submit `hello`, and confirm the
-fake answer completes. If a run approval appears, select **Allow once** and
-press Enter. Then enter `/exit` and confirm PowerShell returns. Send the
-observed result, `$LASTEXITCODE`, and any remaining Bun/Python child processes
-or error text; do not use `hashcode-opentui.exe` for this check because it
-would bypass the default-entrypoint change.
+## Completed installed Windows Terminal check
+The user confirms completing the procedure below in genuine Windows Terminal
+PowerShell using the installed `hashcode.exe` from the external venv and project
+directory. The reported procedure included the deterministic fake response and
+`/exit`. The default entrypoint was used, so this validates the TASK-030 switch.
+The user did not provide a transcript, exact `$LASTEXITCODE`, or process
+inventory; those details remain unknown.
 
 ## Completion
-- Status: BLOCKED
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-29
 - Commit: none
