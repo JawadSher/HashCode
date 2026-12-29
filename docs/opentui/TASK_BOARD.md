@@ -35,14 +35,14 @@ instruction.
 | TASK-025 | Harden scrolling, resizing, and narrow-terminal behavior | E | TASK-020, TASK-021, TASK-022, TASK-023 | DONE |
 | TASK-026 | Wire frontend application to backend transport and remove static shell data | E | TASK-016, TASK-017, TASK-020, TASK-021, TASK-022, TASK-023, TASK-024, TASK-025 | DONE |
 | TASK-027 | Add frontend component and interaction test suite | F | TASK-019, TASK-020, TASK-021, TASK-022, TASK-023, TASK-024, TASK-025, TASK-026 | DONE |
-| TASK-028 | Bundle OpenTUI runtime and update packaging/installer for Windows | F | TASK-002, TASK-026 | BLOCKED |
-| TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | F | TASK-015, TASK-026, TASK-027, TASK-028 | TODO |
+| TASK-028 | Bundle OpenTUI runtime and update packaging/installer for Windows | F | TASK-002, TASK-026 | DONE |
+| TASK-029 | Perform Windows Terminal end-to-end validation of installed distribution | F | TASK-015, TASK-026, TASK-027, TASK-028 | IN_PROGRESS |
 | TASK-030 | Switch default `hashcode` interactive entrypoint to OpenTUI | F | TASK-029 | TODO |
 | TASK-031 | Verify OpenTUI renderer smoke test on genuine Windows ARM64 CI runner | F | TASK-002, TASK-026, TASK-027 | TODO |
 
-TASK-028 remains BLOCKED. The installed wheel now installs from the trusted uv cache and launches outside the checkout with backend connection; the installed backend protocol shutdown test exits cleanly. Interactive UI graceful exit automation and the prior full-suite network-dependent installer test remain unresolved. TASK-029 remains TODO.
-
-TASK-028 remains BLOCKED pending genuine Windows Terminal `/exit` evidence. Code inspection shows the frontend does not consume `command_result.exit` to exit the renderer, while transport shutdown kills the child immediately after sending shutdown. See `docs/opentui/tasks/TASK-028.md` for the manual procedure and exact trace. TASK-029 remains TODO.
+Historical status notes below describe earlier checkpoints and are superseded
+by the dated completion/transition records that follow. Current canonical
+status: TASK-028 DONE; TASK-029 IN_PROGRESS; TASK-030 and TASK-031 TODO.
 
 2026-12-28 update: Bug A (`command_result.exit` -> idempotent shutdown lifecycle
 that shuts down the backend before destroying/awaiting the renderer) and Bug B
@@ -55,7 +55,17 @@ Bun renderer/smokes PASS; targeted Python 146 tests PASS; packaging/downloader
 15 tests PASS; full Python suite 707 tests PASS (2 skipped); wheel rebuilt and
 reinstalled; source and installed-wheel probes completed `/exit` with
 correlated `shutdown_ack`, backend exit 0, one renderer teardown, and cleared
-handles. TASK-028 remains **BLOCKED** only for genuine Windows Terminal manual
-`/exit` verification (and Windows ARM64 remains unverified). TASK-029, TASK-030,
-and TASK-031 remain TODO; see `tasks/TASK-028.md` for the manual procedure and
-remaining startup-input-race limitation.
+handles. At that checkpoint TASK-028 awaited manual Windows Terminal evidence;
+the later dated completion record below supersedes that status.
+
+2026-12-29: TASK-028 is DONE. The user performed manual `/exit` verification in a genuine Windows PowerShell / Windows Terminal session; screenshots show the running composer with `/exit` entered and the restored `PS D:\HashCode>` prompt after the UI closed. Child-process cleanup, correlated `shutdown_ack`, graceful backend termination, and exact `$LASTEXITCODE` are not claimed from screenshots alone (automated lifecycle probes verified ack/exit 0/cleanup separately). Windows ARM64 remains unverified; TASK-031 remains TODO.
+
+2026-12-29: TASK-029 started (IN_PROGRESS) after TASK-028 completion. Initial focus is the deterministic installed-distribution E2E fixture and harness; dynamic Windows Terminal interaction evidence is still required and must not be inferred from automated tests alone.
+
+2026-12-29 update: `tests/test_installed_backend_e2e.py` now exercises the
+actual installed LangGraph backend with a deterministic fake LLM from the
+external wheel venv and external project directory. One test passed: package
+origin verified, fake response streamed through JSONL, correlated
+`shutdown_ack` received, backend returned 0. This is backend-only harness
+evidence; TASK-029 remains IN_PROGRESS because actual frontend/Windows Terminal
+interaction, approval/tool/undo/session checks, and process cleanup remain.

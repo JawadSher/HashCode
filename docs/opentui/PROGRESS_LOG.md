@@ -848,3 +848,20 @@ actually created and verified.
 - No genuine Windows Terminal session was available: this session has no node_repl/@oai/sky tool, while the computer-use skill prohibits terminal-app automation. Prior tool PTY input was not valid interactive evidence. No app was launched or force-stopped this turn.
 - Read-only code inspection: Enter submits `/exit` through sendMessage; Python CommandService recognizes it and backend emits command_result with exit=true. Frontend only stores that flag and has no renderer exit handler. Transport.shutdown() also calls child.kill() immediately after writing shutdown rather than waiting for ack/exit. Backend valid shutdown frame handler emits shutdown_ack and returns normally; earlier protocol-only backend test is not UI lifecycle proof.
 - Added exact manual Windows Terminal procedure to TASK-028.md. Status remains BLOCKED; TASK-029 not started.
+
+## TASK-028 completion and manual Windows Terminal verification (2026-12-29)
+
+- **Status:** DONE.
+- **Manual evidence:** The user ran HashCode manually in a genuine Windows PowerShell / Windows Terminal session and supplied two screenshots: HashCode running with `/exit` entered in the composer, and the restored `PS D:\HashCode>` prompt after exit. The application closed its UI and returned control to PowerShell.
+- **Claims not made from screenshots:** No child-process cleanup, correlated `shutdown_ack`, graceful backend termination, or specific `$LASTEXITCODE` value is claimed from the screenshots alone. Those lifecycle details were verified separately by the automated source-checkout and installed-wheel probes recorded above; full installed E2E process-cleanup checks remain for TASK-029.
+- **Completion:** All TASK-028 acceptance criteria satisfied; status changed to DONE. Windows ARM64 remains unverified (no support claim; TASK-031); startup input race and manual-only limitations remain documented in TASK-028.md.
+
+## TASK-029 started (2026-12-29)
+
+- **Status:** IN_PROGRESS.
+- **Dependencies:** TASK-015, TASK-026, TASK-027, and TASK-028 are marked DONE on the canonical board; TASK-028 manual evidence is recorded above with scoped claims.
+- **First incomplete requirement:** execute the real installed distribution outside the checkout in Windows Terminal with a deterministic fake LLM and recorded evidence. Work begins with a test-only installed-distribution E2E fixture/harness; no E2E pass is claimed from unit tests.
+- **Constraints:** no default `hashcode` entrypoint change, no real API keys in fixtures/logs, and ARM64 remains unclaimed until TASK-031 passes on genuine Windows ARM64.
+
+
+2026-12-29 TASK-029 harness increment: Added `tests/test_installed_backend_e2e.py` with a deterministic fake LLM and real installed LangGraph backend. Ran it from `C:\Users\jawad\AppData\Local\Temp\hashcode-wheel-final-8d560f100fd64255a2ea92d3d5ab4e98\external-project` using that external venv's Python. Result: 1 PASS; installed package origin verified; fake response streamed over protocol; correlated `shutdown_ack`; backend exit 0. The run also exposed the known backend composer-registration startup race; the test driver retries until `user_message` confirms acceptance, without changing production code. This is backend-only evidence; installed UI, Windows Terminal checklist, tool/approval/undo/session interactions, and process cleanup remain open under TASK-029.

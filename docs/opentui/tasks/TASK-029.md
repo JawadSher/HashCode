@@ -1,7 +1,7 @@
 # TASK-029: Perform Windows Terminal end-to-end validation of installed distribution
 
 ## Status
-TODO
+IN_PROGRESS
 
 ## Objective
 Validate the complete installed HashCode flow in a real Windows Terminal under
@@ -73,18 +73,47 @@ the final evidence gate before switching the default entrypoint.
 - [ ] If blocked, record exact failing command/output and next action.
 
 ## Implementation Notes
-Not started.
+Started 2026-12-29 after TASK-028 reached DONE. The first implementation
+increment is a test-only installed-wheel backend harness. It invokes the real
+installed LangGraph backend with a deterministic fake LLM and JSONL transport
+from outside the source checkout. It verifies package origin, streamed
+response, and correlated backend shutdown before adding UI-level
+approval/session/tool scenarios.
 
 ## Files Changed
-None yet.
+- `tests/test_installed_backend_e2e.py` — deterministic installed-wheel backend
+  harness and fake LLM fixture.
 
 ## Test Results
-Not run yet.
+2026-12-29 — Installed-wheel backend harness:
+
+- Command:
+  `C:\Users\jawad\AppData\Local\Temp\hashcode-wheel-final-8d560f100fd64255a2ea92d3d5ab4e98\venv\Scripts\python.exe D:\HashCode\tests\test_installed_backend_e2e.py -v`
+- Working directory:
+  `C:\Users\jawad\AppData\Local\Temp\hashcode-wheel-final-8d560f100fd64255a2ea92d3d5ab4e98\external-project`
+- Result: PASS, 1 test in 2.851 seconds. `coding_agent` resolved from the
+  external venv's site-packages; the actual graph emitted an assistant delta
+  from the deterministic fake response; a `shutdown` frame received a
+  correlation-matched `shutdown_ack`; backend returned 0. Protocol output was
+  parsed as JSONL and diagnostics contained no protocol payload.
+- A source-checkout invocation intentionally fails the package-origin guard;
+  the successful command above used the already verified external wheel venv.
+- The initial single-send attempt exposed the existing startup input race
+  (`hello` can precede registration of the first composer request). The
+  harness retries until a `user_message` proves acceptance. Production
+  behavior was not changed.
+
+This is supporting backend integration evidence only. It does not pass the
+installed OpenTUI/Windows Terminal checklist or establish frontend approval,
+deletion confirmation, undo, session, resize, terminal restoration, or
+child-process cleanup behavior.
 
 ## Remaining Issues
-Pending implementation.
+The real installed frontend has not yet been exercised with this harness.
+Broader fake-LLM tool/permission/approval/undo/session coverage and genuine
+Windows Terminal interaction remain pending.
 
 ## Completion
-- Status: TODO
+- Status: IN_PROGRESS
 - Completed date:
 - Commit: none

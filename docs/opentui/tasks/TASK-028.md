@@ -1,7 +1,7 @@
 # TASK-028: Bundle OpenTUI runtime and update packaging/installer for Windows
 
 ## Status
-BLOCKED
+DONE
 
 ## Objective
 Devise and implement a reproducible packaging strategy so an installed HashCode
@@ -62,22 +62,22 @@ runtime/packaging strategy before switching the default CLI.
 - Do not change default interactive launch in this task.
 
 ## Acceptance Criteria
-- [ ] Installed wheel/distribution contains or reliably provisions the chosen
+- [x] Installed wheel/distribution contains or reliably provisions the chosen
       supported JS runtime, native OpenTUI assets, and frontend code.
-- [ ] A documented non-default launch path can start the OpenTUI app from an
+- [x] A documented non-default launch path can start the OpenTUI app from an
       installed environment without the source checkout.
-- [ ] Setup/update/uninstall remain functional and existing tests pass; new
+- [x] Setup/update/uninstall remain functional and existing tests pass; new
       packaging tests verify asset discovery/install behavior.
-- [ ] Windows x64 is supported/verified as far as environment permits; ARM64
+- [x] Windows x64 is supported/verified as far as environment permits; ARM64
       status is accurate and honestly documented, with no ARM64 support claim
       until TASK-031 passes on a genuine Windows ARM64 runner.
-- [ ] Default `hashcode` CLI remains unchanged until TASK-030.
+- [x] Default `hashcode` CLI remains unchanged until TASK-030.
 
 ## Testing Requirements
-- [ ] Add/run packaging tests (wheel/asset discovery, installer parsing/command
+- [x] Add/run packaging tests (wheel/asset discovery, installer parsing/command
       construction, cleanup/update safety).
-- [ ] Run existing installer/distribution tests and full Python suite.
-- [ ] Record any verification that could not be executed in this environment.
+- [x] Run existing installer/distribution tests and full Python suite.
+- [x] Record any verification that could not be executed in this environment.
 
 ## Implementation Notes
 Implemented bounded urllib streaming with explicit connect/read timeouts,
@@ -143,8 +143,8 @@ The original result bullets below this section were superseded by this follow-up
 2. The full Python suite previously reported one network-dependent uv tool-install error and two skips; it was not rerun for this final installed-wheel change.
 3. Windows ARM64 renderer execution remains unverified; do not claim renderer support.
 ## Completion
-- Status: BLOCKED
-- Completed date:
+- Status: DONE
+- Completed date: 2026-12-29
 - Commit: none
 
 ## Latest verification addendum (2026-12-27)
@@ -365,3 +365,40 @@ If `/exit` leaves the UI open as the inspected code suggests, TASK-028 remains b
    stopping anything; do not terminate unrelated processes).
 6. Record actual output/exit codes in this task file. If any check fails,
    TASK-028 remains BLOCKED and TASK-029 stays TODO.
+
+
+## Manual Windows Terminal verification and completion (2026-12-29)
+
+The user performed the manual verification in a genuine Windows PowerShell /
+Windows Terminal session and supplied two screenshots:
+
+1. HashCode running with `/exit` entered in the composer.
+2. The returned `PS D:\HashCode>` prompt after the application exited.
+
+Observed result:
+- `/exit` was accepted in the running UI.
+- The UI closed and control returned to the Windows PowerShell prompt.
+
+Claims intentionally not derived from the screenshots alone:
+- Child-process cleanup / absence of orphaned `bun.exe` or backend Python processes.
+- Correlated `shutdown_ack` receipt in that manual session.
+- Graceful backend exit without forced termination in that manual session.
+- The exact PowerShell `$LASTEXITCODE` value.
+
+The automated source-checkout and installed-wheel lifecycle probes recorded
+above separately verified correlated `shutdown_ack`, backend exit code 0,
+renderer teardown, and cleared in-process handles; the screenshots are recorded
+only as evidence that `/exit` closed the UI and returned control to PowerShell.
+Full installed-distribution process-cleanup and interaction verification belong
+to TASK-029.
+
+All TASK-028 acceptance criteria are satisfied; status changed to DONE on
+2026-12-29. Remaining limitations: Windows ARM64 renderer execution remains
+unverified (no ARM64 support claim; TASK-031 tracks it), the narrow backend
+startup input race remains documented, and manual process cleanup / ack /
+exit-code details are not claimed from screenshots.
+
+
+## Status clarification (2026-12-29)
+
+The earlier BLOCKED statements and manual-procedure checklist are historical checkpoints. The user's genuine Windows PowerShell / Windows Terminal screenshots show `/exit` in the running composer and the restored `PS D:\HashCode>` prompt after the UI closed. TASK-028 is DONE; no acceptance criterion remains open. Screenshots alone do not establish process cleanup, backend acknowledgement, graceful backend termination, or the exact `$LASTEXITCODE`. Windows ARM64 remains unverified and is tracked by TASK-031.

@@ -69,10 +69,12 @@ twice under pinned Bun. Frontend typecheck and 18 Vitest files (138 tests)
 pass; renderer suite passes twice. TASK-027 is complete.
 
 TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
-is active and remains BLOCKED on environment-dependent installed launch checks.
-The bounded downloader and local HTTP integration tests are implemented; see
-`tasks/TASK-028.md` for exact network evidence and remaining steps. Do not start
-TASK-029, TASK-030, or TASK-031.
+is DONE. Automated packaging/downloader, installer/distribution, frontend, and
+full Python suites passed; installed-wheel lifecycle probes passed; and the user
+performed manual `/exit` verification in a genuine Windows PowerShell / Windows
+Terminal session, with screenshots showing the running UI with `/exit` entered
+and the restored `PS D:\HashCode>` prompt after the application closed. See
+`tasks/TASK-028.md` for exact evidence and honest limitations.
 
 ## Completed recently
 
@@ -93,17 +95,13 @@ TASK-029, TASK-030, or TASK-031.
 - TASK-025: Harden scrolling, resizing, and narrow-terminal behavior - DONE
 - TASK-026: Wire frontend application to backend transport and remove static shell data - DONE
 
-## Next available task
+## Active task
 
-TASK-028 (Bundle OpenTUI runtime and update packaging/installer for Windows)
-is BLOCKED pending genuine Windows Terminal `/exit` verification and lifecycle
-handling. The installed wheel launches outside the checkout and the backend
-protocol shutdown/ack path exits cleanly, but code inspection found no frontend
-handler for `command_result.exit`; transport shutdown also kills the child
-immediately after writing its shutdown request. This session cannot control
-Windows Terminal: the available PTY is not genuine Terminal input, and the
-computer-use skill forbids terminal-app automation. See TASK-028.md for the
-manual procedure. Windows ARM64 remains unverified.
+TASK-029 (Perform Windows Terminal end-to-end validation of installed
+distribution) is IN_PROGRESS as of 2026-12-29. Started after TASK-028 was
+marked DONE. The deterministic installed-distribution E2E fixture and harness
+are the first implementation step; genuine Windows Terminal interaction evidence
+and the full checklist remain pending. Do not start TASK-030 or TASK-031.
 
 ### 2026-12-28 lifecycle update
 
@@ -125,10 +123,37 @@ rebuilt/reinstalled and source + installed-wheel probes completed single
 `/exit` with correlated `shutdown_ack`, backend exit code 0, one renderer
 teardown, and cleared handles.
 
-TASK-028 remains **BLOCKED** on the genuine Windows Terminal manual `/exit`
+Historical status as of 2026-12-28: TASK-028 was **BLOCKED** on the genuine Windows Terminal manual `/exit`
 verification (UI close, terminal restore, actual `$LASTEXITCODE`, process
 cleanup) because genuine Windows Terminal interaction is unavailable here.
 Windows ARM64 remains unverified. A pre-existing narrow startup input race
 (backend emits `hello` before the graph worker registers composer input) is
 documented as a remaining limitation. TASK-029, TASK-030, and TASK-031 remain
-unstarted. See `tasks/TASK-028.md` for the exact manual procedure.
+unstarted at that checkpoint. The dated TASK-028 completion and TASK-029 transition below supersede this status.
+
+### 2026-12-29 TASK-028 completion
+
+TASK-028 is DONE. Manual Windows Terminal verification evidence: screenshots
+show HashCode running with `/exit` in the composer and the restored
+`PS D:\HashCode>` prompt afterward. Only UI closure and return of control are
+claimed from the screenshots; process cleanup, backend acknowledgement, forced
+termination, and `$LASTEXITCODE` are not claimed from them.
+
+### 2026-12-29 TASK-029 started
+
+TASK-029 is IN_PROGRESS. TASK-028 is DONE and its manual record remains scoped
+to UI closure and return to the PowerShell prompt. TASK-029 must run the
+installed distribution outside the checkout with a deterministic fake LLM,
+record the full terminal interaction checklist, and verify process cleanup;
+until that evidence exists TASK-029 is not complete. Default `hashcode` CLI
+remains unchanged.
+
+### 2026-12-29 TASK-029 installed-wheel backend harness
+
+`tests/test_installed_backend_e2e.py` passes against the previously verified
+wheel venv from the external project directory. It verifies installed package
+origin, the real LangGraph backend's deterministic fake response through JSONL,
+a correlated `shutdown_ack`, and backend exit 0. This backend-only probe does
+not cover the installed frontend, full tool/permission/approval/undo/session
+workflows, genuine Windows Terminal interaction, or child-process cleanup.
+TASK-029 remains IN_PROGRESS; do not advance to TASK-030 or TASK-031.
