@@ -114,7 +114,7 @@ flowchart TD
     C -->|error input| D[Investigate Error]
     D --> E{Opt-in research enabled?}
     E -->|Yes| F[Tavily Research]
-    E -->|No (default)| G[Agent Tool-Loop]
+    E -->|No by default| G[Agent Tool-Loop]
     F --> G
     C -->|request| G
     G -->|Changes applied or safeguard stop with changes| L[Validate Changes]
