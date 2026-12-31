@@ -58,6 +58,7 @@ class StateInventoryAndResetTests(unittest.TestCase):
         self.assertEqual(
             SESSION_SCOPED_FIELDS,
             {
+                "project_directory",
                 "agent_mode",
                 "permission_mode",
                 "max_retries",
@@ -98,6 +99,7 @@ class StateInventoryAndResetTests(unittest.TestCase):
         state.agent_mode = "review"
         state.permission_mode = "auto"
         state.max_retries = 9
+        state.project_directory = "C:/session-project"
 
         result = reset_task_state(state)
 
@@ -116,6 +118,7 @@ class StateInventoryAndResetTests(unittest.TestCase):
         self.assertEqual(state.agent_mode, "review")
         self.assertEqual(state.permission_mode, "auto")
         self.assertEqual(state.max_retries, 9)
+        self.assertEqual(state.project_directory, "C:/session-project")
 
     def test_prepare_next_task_clears_stale_discovery_and_task_state(self) -> None:
         state = AgentState()
@@ -162,7 +165,7 @@ class StateInventoryAndResetTests(unittest.TestCase):
         )
         self.assertEqual(state.dependency_info, {})
         self.assertIsNone(state.current_file)
-        self.assertIsNone(state.project_directory)
+        self.assertEqual(state.project_directory, "C:/project")
         self.assertEqual(state.approval_status, "pending")
         self.assertEqual(state.created_files, [])
         self.assertEqual(state.rejected_operations, [])

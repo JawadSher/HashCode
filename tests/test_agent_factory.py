@@ -218,6 +218,10 @@ class AgentFactoryDirectAndToolTests(_EventLogTestCase):
         # TASK-003 does not expose any registered HashCode tools by default.
         self.assertEqual(fake.bound_tools, [])
         self.assertEqual(
+            {event.get("session_id") for event in self._events()},
+            {result.thread_id},
+        )
+        self.assertEqual(
             [message.content for message in result.messages],
             ["Say hello", "Direct answer."],
         )

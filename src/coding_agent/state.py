@@ -313,12 +313,13 @@ class AgentState(BaseModel):
 
 
 # Authoritative AgentState field inventory. Fields listed here intentionally
-# span sub-tasks: session configuration/permissions, the session rollback
-# journal, and the remaining sub-task queue. Every other AgentState field is
-# per-task and is reset from the model defaults between sub-tasks.
+# span sub-tasks: the selected project root, session configuration/permissions,
+# the session rollback journal, and the remaining sub-task queue. Every other
+# AgentState field is per-task and resets from model defaults between tasks.
 SESSION_SCOPED_FIELDS: frozenset[str] = frozenset(
     {
         # Session configuration and permissions
+        "project_directory",
         "agent_mode",
         "permission_mode",
         "max_retries",

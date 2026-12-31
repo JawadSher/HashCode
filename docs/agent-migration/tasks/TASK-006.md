@@ -80,8 +80,8 @@ An earlier focused run before updating the factory and architecture expectations
 
 ## Remaining blockers
 
-None for TASK-006. The character-based estimator is intentionally approximate; actual provider tokenization is not part of this task and hard-budget acceptance is measured with the shared deterministic estimator. TASK-007 remains unauthorized.
+None for TASK-006. The character-based estimator is intentionally approximate; actual provider tokenization is not part of this task and hard-budget acceptance is measured with the shared deterministic estimator. TASK-007 is now complete.
 
 ## Handoff notes
 
-TASK-006 is complete. TASK-007 is thread-scoped short-term memory and session isolation and depends on TASK-006. Do not start TASK-007 without explicit authorization. Preserve the existing JSONL/OpenTUI boundary and legacy graph runtime. The pre-existing unrelated baseline failures and installed UI startup hang remain as recorded in TASK-002; they were not part of this focused TASK-006 verification.
+TASK-006 and dependent TASK-007 are complete. TASK-008 is session metadata and restart/crash recovery and depends on TASK-005 and TASK-007; it awaits explicit authorization. Preserve the existing JSONL/OpenTUI boundary and legacy graph runtime. The pre-existing unrelated baseline failures and installed UI startup hang remain as recorded in TASK-002; they were not part of TASK-006 verification.

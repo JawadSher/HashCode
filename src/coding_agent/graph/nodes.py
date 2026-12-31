@@ -2725,7 +2725,7 @@ def prepare_next_task(state: AgentState) -> AgentState:
     reset_task_state(state)
     state.user_request = next_task
     state.execution_status = "running_next_task"
-    # Kept across the reset: session change journal/change_summary/session
+    # Kept across the reset: selected project root, session change journal,
     # allowlist/mode settings and the remaining pending_tasks queue.
     append_task_summary(
         state,

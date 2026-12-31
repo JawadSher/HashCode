@@ -279,6 +279,7 @@ class CliSessionTests(unittest.TestCase):
                 config,
                 {
                     "agent_mode": "plan",
+                    "project_directory": str(Path(temp_dir) / "session-project"),
                     "permission_mode": "auto",
                     "max_retries": 2,
                     "session_allowlist": ["read_file"],
@@ -296,6 +297,9 @@ class CliSessionTests(unittest.TestCase):
             state = _task_state_with_session_fields(reopened, config)
 
             self.assertEqual(state["agent_mode"], "plan")
+            self.assertEqual(
+                state["project_directory"], str(Path(temp_dir) / "session-project")
+            )
             self.assertEqual(state["permission_mode"], "auto")
             self.assertEqual(state["max_retries"], 2)
             self.assertEqual(state["session_allowlist"], ["read_file"])

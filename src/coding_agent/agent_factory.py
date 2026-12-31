@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -323,6 +324,7 @@ class AgentRunResult:
     tool_calls: list[str] = field(default_factory=list)
     model: str = ""
     provider: str = ""
+    thread_id: str = ""
 
 
 def _normalize_agent_input(user_input: Any) -> tuple[dict[str, Any], int]:
@@ -376,10 +378,12 @@ def _merge_langgraph_config(
     run_config: Mapping[str, Any] | None,
 ) -> dict[str, Any] | None:
     merged: dict[str, Any] = dict(run_config or {})
-    if thread_id:
-        configurable = dict(merged.get("configurable") or {})
-        configurable["thread_id"] = str(thread_id)
-        merged["configurable"] = configurable
+    configurable = dict(merged.get("configurable") or {})
+    resolved_thread_id = thread_id or configurable.get("thread_id")
+    if not isinstance(resolved_thread_id, str) or not resolved_thread_id.strip():
+        raise ValueError("thread_id must be a non-empty string.")
+    configurable["thread_id"] = resolved_thread_id.strip()
+    merged["configurable"] = configurable
     if (
         agent_config is not None
         and agent_config.recursion_limit is not None
@@ -389,7 +393,7 @@ def _merge_langgraph_config(
     return merged or None
 
 
-def run_agent(
+def _run_agent(
     agent: Any,
     user_input: Any,
     *,
@@ -424,8 +428,14 @@ def run_agent(
     input_state, message_count = _normalize_agent_input(user_input)
 
     pres = resolve_presenter(presenter)
+    configured_thread_id = (
+        (run_config.get("configurable") or {}).get("thread_id")
+        if isinstance(run_config, Mapping)
+        else None
+    )
+    resolved_thread_id = thread_id or configured_thread_id or str(uuid.uuid4())
     langgraph_config = _merge_langgraph_config(
-        agent_config, thread_id=thread_id, run_config=run_config
+        agent_config, thread_id=resolved_thread_id, run_config=run_config
     )
 
     _emit_metadata_event(
@@ -441,6 +451,7 @@ def run_agent(
         return AgentRunResult(
             model=resolved_settings.model,
             provider=resolved_settings.provider,
+            thread_id=resolved_thread_id,
             **kwargs,
         )
 
@@ -604,6 +615,45 @@ def run_agent(
             stream_truncated=bounded.truncated,
             tool_calls=tool_calls,
         )
+
+
+def run_agent(
+    agent: Any,
+    user_input: Any,
+    *,
+    settings: ModelSettings | None = None,
+    agent_config: AgentConfig | None = None,
+    presenter: Any = None,
+    stream_visible: bool | None = None,
+    on_content: Callable[[str], None] | None = None,
+    thread_id: str | None = None,
+    run_config: Mapping[str, Any] | None = None,
+) -> AgentRunResult:
+    """Run one isolated thread and tag its events with the same thread ID."""
+    configured_thread_id = None
+    if isinstance(run_config, Mapping):
+        configurable = run_config.get("configurable")
+        if isinstance(configurable, Mapping):
+            configured_thread_id = configurable.get("thread_id")
+    resolved_thread_id = thread_id or configured_thread_id or str(uuid.uuid4())
+    if not isinstance(resolved_thread_id, str) or not resolved_thread_id.strip():
+        raise ValueError("thread_id must be a non-empty string.")
+    resolved_thread_id = resolved_thread_id.strip()
+    session_token = events.set_session_id(resolved_thread_id)
+    try:
+        return _run_agent(
+            agent,
+            user_input,
+            settings=settings,
+            agent_config=agent_config,
+            presenter=presenter,
+            stream_visible=stream_visible,
+            on_content=on_content,
+            thread_id=resolved_thread_id,
+            run_config=run_config,
+        )
+    finally:
+        events.reset_session_id(session_token)
 
 
 class AgentFactory:
