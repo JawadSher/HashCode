@@ -27,3 +27,23 @@
 - Non-invasive smoke tests of `create_agent` + fake model and `ChatGroq` construction succeeded under Python 3.14.6 with existing locked deps.
 - Files modified: only `docs/agent-migration/` docs (`TASK-002.md`, `TASK_BOARD.md`, `CURRENT_TASK.md`, `PROGRESS_LOG.md`, `DECISIONS.md`). No code, test, dependency manifest or lockfile changes.
 - TASK-002 is `DONE`. Next: TASK-003 awaits explicit authorization. Known limitations: installed UI-launch startup test unverified/hanging in this environment; two pre-existing test failures recorded; dependency addition itself deferred to TASK-003.
+
+## 2026-12-31 — TASK-003 central LangChain model and agent factory
+
+- Authorization: TASK-003 only. Confirmed TASK-002 is `DONE`; legacy `LLMClient`/graph/runtime remain callable; no runtime cutover and no real HashCode tools exposed.
+- Added `langchain~=1.7.1` and `langchain-groq~=1.2.1` to `pyproject.toml`; ran `uv lock` and `uv sync --frozen`. Lock resolved 59 packages with only `langchain v1.7.1` and `langchain-groq v1.2.1` added to `uv.lock` (31 insertions, no upgrades); `uv lock --check` exits 0.
+- Implemented new provider-neutral construction modules:
+  - `model_config.py`: typed/validated `ModelSettings` + `AgentConfig`, safe summaries excluding `api_key`, environment defaults preserving `GROQ_MODEL`/`GROQ_API_KEY`/retry settings; `config.py` adds `LLM_PROVIDER` (env `CODING_AGENT_LLM_PROVIDER`, default `groq`).
+  - `model_providers.py`: provider registry plus `GroqModelProvider` using `ChatGroq` (`max_retries=0`, `reasoning_format="hidden"` when hiding reasoning) and deterministic injected-model path bypassing credentials.
+  - `agent_prompt.py`: shared base/mode/untrusted-instructions prompt, also imported by legacy `runtime/agent_loop.py` without behavior change.
+  - `agent_factory.py`: central `AgentFactory`, `build_agent()` using supported `langchain.agents.create_agent(...)`, `RetryObservabilityMiddleware` sync/async retry with metadata-only `llm_retry`/`llm_retry_exhausted`, `run_agent()` streaming/non-streaming with bounded visible chunks, reasoning suppression, agent lifecycle statuses, redacted provider-neutral errors, structured `complete`/`llm_error`/`invalid_response` results, and checkpointer/thread config forwarding.
+  - No real tools passed by default; TASK-004 will supply registry-backed adapters.
+- Added `tests/test_agent_factory.py` (21 tests): fake direct answer, fake tool-call loop, prompt/middleware/`create_agent` wiring, non-streaming invoke, retry success/exhaustion, permanent/malformed errors, redaction/no-content logging, bounded streaming and private-reasoning suppression, presenter lifecycle, invalid responses, config validation, Groq adapter mapping, provider registry, and injected fake model.
+- Verification outcomes:
+  - `tests.test_agent_factory`: `Ran 21 tests` — OK (0.378s).
+  - Focused suite (`test_architecture`, `test_llm_retries`, `test_llm_output`, `test_llm_tools`, `test_agent_loop`, `test_runtime`, `test_agent_factory`): `Ran 122 tests` — OK (10.417s).
+  - Regression excluding `test_packaging` (45 modules): `Ran 742 tests in 85.726s` — FAILED (failures=2, skipped=7), with only the same two pre-existing failures from TASK-002 (`test_packaged_frontend_snapshot_matches_source_ui`, `test_resolves_filename_mentioned_without_full_path`); no new failures.
+  - Packaging subset excluding known-hanging installed UI startup test: `Ran 7 tests` — OK (37.291s); startup test remains unverified per TASK-002 baseline.
+  - Import/version check: `langchain 1.7.1`, `langchain_groq 1.2.1`; no live Groq call made.
+- Updated `tasks/TASK-003.md`, `TASK_BOARD.md`, `CURRENT_TASK.md`, `DECISIONS.md` (D-008 applied, D-009 implemented, D-010 added) and this log.
+- TASK-003 is `DONE`; TASK-004 awaits explicit authorization. Known limitation: retry middleware restarts a model call after a transient stream failure, so already-forwarded partial chunks are not retracted.

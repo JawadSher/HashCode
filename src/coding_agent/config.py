@@ -67,6 +67,13 @@ TAVILY_API_KEY: str | None = os.getenv("TAVILY_API_KEY")
 # LLM model to use with Groq.
 GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
+# Provider name for the central LangChain model/agent factory. Existing Groq
+# settings remain the default; other providers register through the factory's
+# provider-neutral model configuration.
+LLM_PROVIDER: str = (
+    os.getenv("CODING_AGENT_LLM_PROVIDER", "groq").strip().lower() or "groq"
+)
+
 # Maximum number of fix-and-validate retry attempts. This drives the default
 # AgentState.max_retries for each task, so changing it changes the effective
 # per-task retry limit.

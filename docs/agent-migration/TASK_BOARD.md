@@ -1,12 +1,12 @@
 # Task Board
 
-Exactly one implementation task may be `IN_PROGRESS`. TASK-002 is `DONE`; TASK-003 is next and awaits explicit authorization.
+No implementation task is currently `IN_PROGRESS`. TASK-003 is `DONE`; TASK-004 awaits explicit authorization.
 
 | ID | Task | Status | Depends on |
 | --- | --- | --- | --- |
 | TASK-001 | Architecture audit and migration plan | DONE | — |
 | TASK-002 | Validate dependency/API compatibility and establish baseline | DONE | TASK-001 |
-| TASK-003 | Central LangChain model and agent factory | TODO | TASK-002 |
+| TASK-003 | Central LangChain model and agent factory | DONE | TASK-002 |
 | TASK-004 | Registry-backed LangChain tool adapters | TODO | TASK-003 |
 | TASK-005 | Durable tool lifecycle and safe recovery | TODO | TASK-004 |
 | TASK-006 | Context middleware and compaction | TODO | TASK-003 |
@@ -17,4 +17,4 @@ Exactly one implementation task may be `IN_PROGRESS`. TASK-002 is `DONE`; TASK-0
 | TASK-011 | Runtime cutover and legacy workflow retirement | TODO | TASK-002–TASK-010 |
 | TASK-012 | Full regression, packaging and handoff | TODO | TASK-011 |
 
-`TASK-001` means the documentation deliverable is complete. `TASK-002` completed compatibility research and baseline testing without production or dependency changes. `TASK-003` has not started and awaits explicit authorization. Status changes require actual implementation/test evidence in the corresponding task file and progress log.
+`TASK-001` means the documentation deliverable is complete. `TASK-002` completed compatibility research and baseline testing without production or dependency changes. `TASK-003` implemented the central provider-independent LangChain factory and dependencies without runtime cutover or real tool exposure. Status changes require actual implementation/test evidence in the corresponding task file and progress log.
