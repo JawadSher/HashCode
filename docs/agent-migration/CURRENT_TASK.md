@@ -1,18 +1,17 @@
 # Current Task
 
-**Task:** TASK-004 — Registry-backed LangChain tool adapters
+**Task:** TASK-005 — Durable tool lifecycle and safe recovery
 **Status:** DONE
-**Previous task:** TASK-003 — Central LangChain model and agent factory (DONE)
-**Next task:** TASK-005 — Durable tool lifecycle and safe recovery (not authorized)
-**Implementation authorization:** None active; do not start TASK-005 or later tasks.
+**Previous task:** TASK-004 — Registry-backed LangChain tool adapters (DONE)
+**Next task:** TASK-006 — Context middleware and compaction (not authorized)
+**Implementation authorization:** None active; do not start TASK-006 or later tasks.
 
 ## Progress
 
-- TASK-004 complete: registry-backed `StructuredTool` adapters expose only configured-mode tools, delegate through `ToolExecutionService` to the existing validator/permission/approval/evidence/journal executor, and preserve structured outcomes, correlation IDs, bounded results, duplicate calls, safe-read concurrency and mutation barriers.
-- Factory integration is opt-in via `execution_service`; the TASK-003 no-tool default remains unchanged.
-- TASK-003 remains complete; legacy `LLMClient`, graph runtime, permissions/approvals, JSONL bridge and OpenTUI remain callable; no runtime cutover.
-- Known pre-existing baseline issues remain: two unrelated regression failures and the unverified/hanging installed UI startup packaging test.
+- TASK-005 complete: durable `ToolLifecycleLedger` records every tool call's state transitions (requested → authorized → awaiting_approval → running → completed/failed/cancelled/rejected/interrupted). Write-ahead row required before side effects; completed calls never replayed; interrupted calls demand reconciliation; approvals are session-scoped; crash recovery resolves ambiguous states idempotently. `ToolExecutionService` integrates optionally; legacy paths unchanged.
+- TASK-004 remains complete; TASK-003 remains complete; no runtime cutover.
+- Pre-existing baseline issues unchanged: two unrelated regression failures and the unverified/hanging installed UI startup packaging test.
 
 ## Handoff
 
-See `tasks/TASK-004.md`. TASK-005 awaits explicit authorization.
+See `tasks/TASK-005.md`. TASK-006 awaits explicit authorization.

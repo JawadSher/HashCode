@@ -15,14 +15,26 @@ from .tool_executor import (
     parse_tool_call,
     parse_tool_arguments,
 )
+from .tool_lifecycle import (
+    ToolCallRecord,
+    ToolLedgerError,
+    ToolLifecycleLedger,
+    ToolLifecycleStates,
+    lifecycle_recovery_plan,
+)
 
 __all__ = [
     "AgentLoopResult",
     "AgentLoopStatus",
     "AgentSession",
     "ToolCall",
+    "ToolCallRecord",
+    "ToolLedgerError",
+    "ToolLifecycleLedger",
+    "ToolLifecycleStates",
     "execute_tool_call",
     "execute_tool_calls",
+    "lifecycle_recovery_plan",
     "normalize_tool_result",
     "parse_tool_call",
     "parse_tool_arguments",

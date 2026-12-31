@@ -62,3 +62,19 @@
   - Packaging subset excluding known-hanging installed UI startup test: `Ran 7 tests in 37.413s` — OK; startup test remains unverified per baseline.
 - Updated `tasks/TASK-004.md`, `TASK_BOARD.md`, `CURRENT_TASK.md`, `DECISIONS.md` (D-011) and this log.
 - TASK-004 is `DONE`; TASK-005 awaits explicit authorization. Handoff note: legacy loop repetition/prepare_call guard is not yet ported into the LangChain middleware path.
+
+## 2026-12-31 — TASK-005 durable tool lifecycle and safe recovery
+
+- Authorization: TASK-005 only. Confirmed TASK-004 is `DONE`; legacy loop/graph/bridge/frontend remain callable; no runtime cutover and no TASK-006 work.
+- Added `runtime/tool_lifecycle.py`: `ToolLifecycleLedger` (SQLite) with enforced state machine (requested→authorized→awaiting_approval→running→completed/failed/cancelled/rejected/interrupted). Write-ahead "requested" row required before side-effect dispatch; completed side effects never replayed (durable outcome returned with `replayed=True`); interrupted calls marked `interrupted` and demand reconciliation; approvals are session-scoped (cannot cross-resolve). Crash recovery (`recover_session`) resolves crash-ambiguous states idempotently. `lifecycle_recovery_plan` exposes retryable/pending/reconciliation counts for UI.
+- Extended `ToolExecutionService` in `runtime/tool_executor.py` to optionally wrap `execute`/`execute_many` with ledger tracking: duplicate delivery returns prior durable outcome; failed/cancelled attempts open fresh attempt numbers; legacy path without ledger is unchanged.
+- Exported new module from `runtime/__init__.py` for future integration.
+- Added `tests/test_tool_lifecycle.py` (23 tests): state transitions, crash recovery at each boundary, session-scoped approval isolation, completed-side-effect non-replay, reconciliation demand, storage failure blocking (side effects blocked, read-only proceed), cross-session isolation, duplicate delivery idempotence, batch ordering preservation, database failure handling, legacy path non-interference.
+- Verification outcomes:
+  - `tests.test_tool_lifecycle`: `Ran 23 tests in 1.761s` — OK.
+  - Focused suite (`test_tool_lifecycle`, `test_tool_adapters`, `test_agent_factory`, `test_architecture`, `test_runtime`): `Ran 126 tests in 11.254s` — OK.
+  - Regression excluding `test_packaging` (47 modules): `Ran 785 tests in 90.895s` — `FAILED (failures=2, skipped=7)`, only the same two pre-existing baseline failures from TASK-002 (`test_packaged_frontend_snapshot_matches_source_ui`, `test_resolves_filename_mentioned_without_full_path`). No new failures.
+  - Packaging subset excluding known-hanging installed UI startup test: `Ran 7 tests in 28.710s` — OK; startup test remains unverified per baseline.
+  - Architecture guards pass: runtime still has no graph/langgraph imports; `execute_tool_calls` called only from `agent_loop.py`; `create_agent` remains the single graph entry point.
+- Updated `tasks/TASK-005.md`, `TASK_BOARD.md`, `CURRENT_TASK.md`, `DECISIONS.md` (D-012) and this log.
+- TASK-005 is `DONE`; TASK-006 awaits explicit authorization.

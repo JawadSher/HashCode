@@ -1262,6 +1262,17 @@ class ToolExecutionService:
     structured cancellation handling; validation, mode/permission policy,
     approvals, execution, evidence/journaling and bounded results remain owned
     by :func:`execute_tool_call`/:func:`execute_tool_calls`.
+
+    TASK-005 adds an optional durable lifecycle ledger. When ``ledger`` is
+    supplied, every call is recorded before execution and its terminal state
+    is persisted after execution: a completed/failed/rejected/cancelled
+    attempt is never re-executed (its durable outcome is returned to the
+    model), an interrupted side effect is surfaced for reconciliation, and a
+    side-effecting call cannot run unless its write-ahead "requested" row was
+    persisted successfully. Storage failures block side-effecting calls (an
+    unrecorded mutation is worse than a delayed one) and are reported as
+    explicit ``lifecycle_storage_error`` envelopes; read-only calls continue
+    with lifecycle tracking disabled for that call.
     """
 
     registry: ToolRegistry
@@ -1271,6 +1282,8 @@ class ToolExecutionService:
     timeout: float = TOOL_TIMEOUT_SECONDS
     presenter: Any = None
     cancel_event: threading.Event | None = None
+    ledger: Any = None
+    session_id: str = ""
 
     def __post_init__(self) -> None:
         self.project_dir = str(self.project_dir)
@@ -1280,6 +1293,8 @@ class ToolExecutionService:
             or float(self.timeout) <= 0
         ):
             raise ValueError("timeout must be a positive number.")
+        self._lifecycle_states: dict[str, Any] = {}
+        self._lifecycle_lock = threading.Lock()
 
     @property
     def max_output_chars(self) -> int:
@@ -1305,20 +1320,216 @@ class ToolExecutionService:
             if name in session_offered
         )
 
+    # ------------------------------------------------------------------
+    # Durable lifecycle (TASK-005)
+    # ------------------------------------------------------------------
+    def _ledger_session_id(self) -> str:
+        return self.session_id or str(self.session.session_id)
+
+    def _side_effect_call(self, call: ToolCall) -> bool:
+        """Whether this call needs write-ahead durability protection."""
+        spec = self.registry.get(call.name)
+        if spec is None:
+            return False
+        return not bool(spec.read_only)
+
+    def _existing_lifecycle_outcome(
+        self, call: ToolCall, attempt: int
+    ) -> dict[str, Any] | None:
+        """Return the durable outcome for a terminal prior attempt, if any.
+
+        A completed side effect is never replayed: the stored envelope is
+        returned to the model with ``replayed=True`` so it can reason about
+        the resume. Failed/rejected/cancelled attempts return None — the
+        caller re-executes through the trusted executor under a fresh
+        attempt number, which is the existing safe behavior for those
+        outcomes.
+        """
+        ledger = self.ledger
+        if ledger is None:
+            return None
+        record = ledger.get(self._ledger_session_id(), call.id, attempt)
+        if record is None:
+            return None
+        if record.state == "completed" and record.result is not None:
+            envelope = dict(record.result)
+            envelope["replayed"] = True
+            envelope["replay_attempt"] = attempt
+            return envelope
+        if record.state == "interrupted" and bool(record.side_effect):
+            return _error_envelope(
+                call.name,
+                (
+                    f"Tool '{call.name}' was interrupted mid-execution in a "
+                    "previous run and its side effect may be partially "
+                    "applied. Reconcile the affected files before retrying."
+                ),
+                error_type="reconciliation_required",
+                needs_reconciliation=True,
+                replay_attempt=attempt,
+            )
+        return None
+
+    def _next_attempt(self, call: ToolCall) -> int:
+        """Return the attempt number for this call under this service.
+
+        Attempt 0 is used for the first delivery. A *terminal* prior outcome
+        (completed) never opens a new attempt: the durable result is returned
+        to the model instead. A failed/cancelled/rejected prior attempt opens
+        the next attempt number so its durable history stays distinct.
+        """
+        latest = self.ledger.latest_attempt(self._ledger_session_id(), call.id)
+        if latest is None:
+            return 0
+        record, attempt = latest
+        if record.state in {"failed", "cancelled", "rejected"}:
+            return attempt + 1
+        return attempt
+
+    def _record_attempt(self, call: ToolCall, attempt: int) -> None:
+        with self._lifecycle_lock:
+            self._lifecycle_states[call.id] = attempt
+
+    def _lifecycle_execute(self, call: ToolCall) -> dict[str, Any]:
+        """Execute one call with durable lifecycle tracking (TASK-005)."""
+        ledger = self.ledger
+        session_id = self._ledger_session_id()
+        attempt = self._next_attempt(call)
+        side_effect = self._side_effect_call(call)
+
+        # A completed or interrupted prior attempt is never re-executed.
+        prior = self._existing_lifecycle_outcome(call, attempt)
+        if prior is not None:
+            return prior
+
+        # Write-ahead "requested" row. Storage failure blocks side-effecting
+        # calls explicitly; read-only calls proceed untracked (their failure
+        # mode is benign and the existing pipeline already bounds them).
+        try:
+            ledger.record_requested(
+                session_id=session_id,
+                call_id=call.id,
+                attempt=attempt,
+                tool=call.name,
+                arguments=call.arguments,
+                side_effect=side_effect,
+            )
+            self._record_attempt(call, attempt)
+        except Exception as exc:  # noqa: BLE001 - storage errors are structured
+            if side_effect:
+                return _error_envelope(
+                    call.name,
+                    (
+                        f"Durable tool lifecycle storage failed for "
+                        f"'{call.name}'; the side effect was not executed. "
+                        f"{exc}"
+                    ),
+                    error_type="lifecycle_storage_error",
+                    storage_failed=True,
+                )
+            return self._execute_trusted(call)
+
+        # Cancellation between the write-ahead row and dispatch.
+        if self.is_cancelled():
+            try:
+                ledger.transition(
+                    session_id=session_id,
+                    call_id=call.id,
+                    attempt=attempt,
+                    from_state="requested",
+                    to_state="cancelled",
+                    message="Cancelled before dispatch.",
+                )
+            except Exception:  # noqa: BLE001 - reporting must not mask cancel
+                pass
+            return _cancelled_tool_envelope(call)
+
+        try:
+            if side_effect:
+                ledger.transition(
+                    session_id=session_id,
+                    call_id=call.id,
+                    attempt=attempt,
+                    from_state="requested",
+                    to_state="authorized",
+                )
+                ledger.transition(
+                    session_id=session_id,
+                    call_id=call.id,
+                    attempt=attempt,
+                    from_state="authorized",
+                    to_state="running",
+                )
+            envelope = self._execute_trusted(call)
+        except KeyboardInterrupt:
+            try:
+                ledger.transition(
+                    session_id=session_id,
+                    call_id=call.id,
+                    attempt=attempt,
+                    from_state="running",
+                    to_state="interrupted",
+                    message="Interrupted during execution.",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return _cancelled_tool_envelope(call)
+        except BaseException as exc:
+            try:
+                ledger.transition(
+                    session_id=session_id,
+                    call_id=call.id,
+                    attempt=attempt,
+                    from_state="running",
+                    to_state="failed",
+                    error_type="execution_error",
+                    message=str(exc),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return _error_envelope(
+                call.name,
+                f"Tool '{call.name}' failed: {exc}",
+                error_type="execution_error",
+            )
+
+        try:
+            success = bool(envelope.get("success"))
+            ledger.transition(
+                session_id=session_id,
+                call_id=call.id,
+                attempt=attempt,
+                from_state="running" if side_effect else "requested",
+                to_state="completed" if success else "failed",
+                result=envelope,
+                error_type=(
+                    None if success else str(envelope.get("error_type") or "")
+                ),
+            )
+        except Exception:  # noqa: BLE001 - outcome already produced
+            pass
+        return envelope
+
+    def _execute_trusted(self, call: ToolCall) -> dict[str, Any]:
+        """Dispatch to the trusted executor (no lifecycle logic)."""
+        return execute_tool_call(
+            call,
+            registry=self.registry,
+            policy=self.policy,
+            project_dir=self.project_dir,
+            session=self.session,
+            timeout=self.timeout,
+            presenter=self.presenter,
+        )
+
     def execute(self, call: ToolCall) -> dict[str, Any]:
         """Execute one call through the trusted executor, never directly."""
         if self.is_cancelled():
             return _cancelled_tool_envelope(call)
+        if self.ledger is not None:
+            return self._lifecycle_execute(call)
         try:
-            return execute_tool_call(
-                call,
-                registry=self.registry,
-                policy=self.policy,
-                project_dir=self.project_dir,
-                session=self.session,
-                timeout=self.timeout,
-                presenter=self.presenter,
-            )
+            return self._execute_trusted(call)
         except KeyboardInterrupt:
             return _cancelled_tool_envelope(call)
         except Exception as exc:  # noqa: BLE001 - failures become structured results
@@ -1329,7 +1540,13 @@ class ToolExecutionService:
             )
 
     def execute_many(self, calls: Sequence[ToolCall]) -> list[dict[str, Any]]:
-        """Execute a model-ordered batch with safe read concurrency/barriers."""
+        """Execute a model-ordered batch with safe read concurrency/barriers.
+
+        With a durable ledger attached, each call additionally flows through
+        the TASK-005 lifecycle wrapper in :meth:`execute` before reaching the
+        batch scheduler, so side-effect barriers keep their ordering while
+        every attempt is durably recorded.
+        """
         call_list = list(calls)
         if not call_list:
             return []
