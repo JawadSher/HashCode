@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import difflib
+import json
+import threading
 import time
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -12,7 +15,12 @@ from typing import Any
 
 from ..config import TOOL_TIMEOUT_SECONDS
 from ..events import emit_debug, emit_event
-from ..modes import mode_allows_tool, mode_offers_tool, normalize_mode
+from ..modes import (
+    mode_allows_tool,
+    mode_offers_tool,
+    mode_tool_names,
+    normalize_mode,
+)
 from ..permissions import (
     ALLOW,
     ASK,
@@ -63,6 +71,27 @@ _GIT_INSPECTION_TOOLS = {"git_status", "git_diff"}
 # Kept as an internal alias so existing call sites stay readable; the canonical
 # result envelope helpers now live in the centralized tool registry.
 _error_envelope = tool_error_result
+
+
+def serialize_tool_envelope(envelope: dict[str, Any], max_chars: int) -> str:
+    """Serialize one tool envelope within the cap without slicing JSON."""
+    if max_chars <= 0:
+        return json.dumps(envelope, default=str)
+    bounded = truncate_tool_result(envelope, max_chars)
+    serialized = json.dumps(bounded, default=str)
+    if len(serialized) <= max_chars:
+        return serialized
+    # Defensive retry for an already-truncated envelope: shrink again until the
+    # exact serialized JSON fits. The truncator retains structured status and
+    # marker fields even at tiny caps.
+    for limit in (max_chars // 2, max(2, max_chars // 4), 2):
+        if limit <= 0:
+            break
+        retry = truncate_tool_result(bounded, limit)
+        serialized = json.dumps(retry, default=str)
+        if len(serialized) <= max_chars:
+            return serialized
+    return serialized if len(serialized) <= max_chars else "{}"
 
 
 @dataclass
@@ -1036,11 +1065,13 @@ def _execute_read_segment(
     session: AgentSession,
     timeout: int,
     presenter: Any = None,
+    call_handler: Any = None,
 ) -> list[dict[str, Any]]:
     """Execute one contiguous safe read-only segment, preserving call order."""
+    executor_fn = call_handler if call_handler is not None else execute_tool_call
     if len(calls) == 1:
         return [
-            execute_tool_call(
+            executor_fn(
                 calls[0],
                 registry=registry,
                 policy=policy,
@@ -1055,7 +1086,7 @@ def _execute_read_segment(
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = [
             executor.submit(
-                execute_tool_call,
+                executor_fn,
                 call,
                 registry=registry,
                 policy=policy,
@@ -1075,6 +1106,118 @@ def _execute_read_segment(
                     _error_envelope(call.name, f"Tool execution failed: {exc}")
                 )
         return results
+
+
+def _cancelled_tool_envelope(call: ToolCall) -> dict[str, Any]:
+    """Build a structured model-visible envelope for a cancelled call."""
+    return _error_envelope(
+        call.name,
+        f"Tool '{call.name}' was cancelled.",
+        error_type="cancelled",
+        cancelled=True,
+    )
+
+
+def _is_cancellation_requested(
+    session: AgentSession, cancel_event: threading.Event | None
+) -> bool:
+    return bool(getattr(session, "cancelled", False)) or (
+        cancel_event is not None and cancel_event.is_set()
+    )
+
+
+def _execute_tool_calls_impl(
+    calls: list[ToolCall],
+    *,
+    registry: ToolRegistry,
+    policy: PermissionPolicy,
+    project_dir: str,
+    session: AgentSession,
+    timeout: float = TOOL_TIMEOUT_SECONDS,
+    presenter: Any = None,
+    cancel_event: threading.Event | None = None,
+    handle_cancellation: bool = False,
+    call_handler: Any = None,
+) -> list[dict[str, Any]]:
+    if not calls:
+        return []
+    lifecycle_presenter = resolve_presenter(presenter)
+    # Resolve at call time so existing tests that patch module-level
+    # ``execute_tool_call`` continue to observe the real legacy path.
+    executor = call_handler if call_handler is not None else execute_tool_call
+
+    results: list[dict[str, Any]] = []
+    index = 0
+    total = len(calls)
+    while index < total:
+        if handle_cancellation and _is_cancellation_requested(session, cancel_event):
+            results.extend(_cancelled_tool_envelope(call) for call in calls[index:])
+            break
+
+        if _parallel_safe_read(
+            calls[index],
+            registry=registry,
+            policy=policy,
+            project_dir=project_dir,
+            session=session,
+        ):
+            end = index + 1
+            while end < total and _parallel_safe_read(
+                calls[end],
+                registry=registry,
+                policy=policy,
+                project_dir=project_dir,
+                session=session,
+            ):
+                end += 1
+            try:
+                results.extend(
+                    _execute_read_segment(
+                        calls[index:end],
+                        registry=registry,
+                        policy=policy,
+                        project_dir=project_dir,
+                        session=session,
+                        timeout=timeout,
+                        presenter=lifecycle_presenter,
+                        call_handler=executor,
+                    )
+                )
+            except KeyboardInterrupt:
+                if not handle_cancellation:
+                    raise
+                results.extend(
+                    _cancelled_tool_envelope(call) for call in calls[index:end]
+                )
+                index = end
+                results.extend(
+                    _cancelled_tool_envelope(call) for call in calls[index:]
+                )
+                break
+            index = end
+            continue
+
+        try:
+            results.append(
+                executor(
+                    calls[index],
+                    registry=registry,
+                    policy=policy,
+                    project_dir=project_dir,
+                    session=session,
+                    timeout=timeout,
+                    presenter=lifecycle_presenter,
+                )
+            )
+        except KeyboardInterrupt:
+            if not handle_cancellation:
+                raise
+            results.append(_cancelled_tool_envelope(calls[index]))
+            index += 1
+            results.extend(_cancelled_tool_envelope(call) for call in calls[index:])
+            break
+        index += 1
+    return results
 
 
 def execute_tool_calls(
@@ -1098,54 +1241,119 @@ def execute_tool_calls(
     parallel worker threads report lifecycle events to the same presentation
     surface (worker threads do not inherit the context presenter).
     """
-    if not calls:
-        return []
-    lifecycle_presenter = resolve_presenter(presenter)
+    return _execute_tool_calls_impl(
+        calls,
+        registry=registry,
+        policy=policy,
+        project_dir=project_dir,
+        session=session,
+        timeout=timeout,
+        presenter=presenter,
+    )
 
-    results: list[dict[str, Any]] = []
-    index = 0
-    total = len(calls)
-    while index < total:
-        if _parallel_safe_read(
-            calls[index],
-            registry=registry,
-            policy=policy,
-            project_dir=project_dir,
-            session=session,
+
+@dataclass
+class ToolExecutionService:
+    """Trusted execution seam for LangChain tool adapters.
+
+    All model-proposed calls -- whether invoked individually through a tool
+    adapter or as one model-ordered batch through the middleware -- flow
+    through the existing registry/executor pipeline. This service adds only
+    structured cancellation handling; validation, mode/permission policy,
+    approvals, execution, evidence/journaling and bounded results remain owned
+    by :func:`execute_tool_call`/:func:`execute_tool_calls`.
+    """
+
+    registry: ToolRegistry
+    policy: PermissionPolicy
+    project_dir: str
+    session: AgentSession
+    timeout: float = TOOL_TIMEOUT_SECONDS
+    presenter: Any = None
+    cancel_event: threading.Event | None = None
+
+    def __post_init__(self) -> None:
+        self.project_dir = str(self.project_dir)
+        if (
+            isinstance(self.timeout, bool)
+            or not isinstance(self.timeout, (int, float))
+            or float(self.timeout) <= 0
         ):
-            end = index + 1
-            while end < total and _parallel_safe_read(
-                calls[end],
-                registry=registry,
-                policy=policy,
-                project_dir=project_dir,
-                session=session,
-            ):
-                end += 1
-            results.extend(
-                _execute_read_segment(
-                    calls[index:end],
-                    registry=registry,
-                    policy=policy,
-                    project_dir=project_dir,
-                    session=session,
-                    timeout=timeout,
-                    presenter=lifecycle_presenter,
-                )
-            )
-            index = end
-            continue
+            raise ValueError("timeout must be a positive number.")
 
-        results.append(
-            execute_tool_call(
-                calls[index],
-                registry=registry,
-                policy=policy,
-                project_dir=project_dir,
-                session=session,
-                timeout=timeout,
-                presenter=lifecycle_presenter,
-            )
+    @property
+    def max_output_chars(self) -> int:
+        return int(getattr(self.session, "max_output_chars", 0) or 0)
+
+    def is_cancelled(self) -> bool:
+        return _is_cancellation_requested(self.session, self.cancel_event)
+
+    def offered_tool_names(self, *, mode: str | None = None) -> tuple[str, ...]:
+        """Return the mode-filtered names offered to a model for this service."""
+        if mode is not None:
+            return mode_tool_names(mode)
+        policy_mode = normalize_mode(getattr(self.policy, "agent_mode", "build"))
+        session_mode = normalize_mode(
+            getattr(self.session, "agent_mode", policy_mode)
         )
-        index += 1
-    return results
+        if policy_mode == session_mode:
+            return mode_tool_names(policy_mode)
+        session_offered = set(mode_tool_names(session_mode))
+        return tuple(
+            name
+            for name in mode_tool_names(policy_mode)
+            if name in session_offered
+        )
+
+    def execute(self, call: ToolCall) -> dict[str, Any]:
+        """Execute one call through the trusted executor, never directly."""
+        if self.is_cancelled():
+            return _cancelled_tool_envelope(call)
+        try:
+            return execute_tool_call(
+                call,
+                registry=self.registry,
+                policy=self.policy,
+                project_dir=self.project_dir,
+                session=self.session,
+                timeout=self.timeout,
+                presenter=self.presenter,
+            )
+        except KeyboardInterrupt:
+            return _cancelled_tool_envelope(call)
+        except Exception as exc:  # noqa: BLE001 - failures become structured results
+            return _error_envelope(
+                call.name,
+                f"Tool '{call.name}' failed: {exc}",
+                error_type="execution_error",
+            )
+
+    def execute_many(self, calls: Sequence[ToolCall]) -> list[dict[str, Any]]:
+        """Execute a model-ordered batch with safe read concurrency/barriers."""
+        call_list = list(calls)
+        if not call_list:
+            return []
+        try:
+            return _execute_tool_calls_impl(
+                call_list,
+                registry=self.registry,
+                policy=self.policy,
+                project_dir=self.project_dir,
+                session=self.session,
+                timeout=self.timeout,
+                presenter=self.presenter,
+                cancel_event=self.cancel_event,
+                handle_cancellation=True,
+                call_handler=lambda call, **_kwargs: self.execute(call),
+            )
+        except KeyboardInterrupt:
+            return [_cancelled_tool_envelope(call) for call in call_list]
+        except Exception as exc:  # noqa: BLE001 - failures become structured results
+            return [
+                _error_envelope(
+                    call.name,
+                    f"Tool '{call.name}' failed: {exc}",
+                    error_type="execution_error",
+                )
+                for call in call_list
+            ]

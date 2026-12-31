@@ -1,18 +1,18 @@
 # Current Task
 
-**Task:** None — TASK-003 completed
-**Status:** IDLE (awaiting explicit authorization for TASK-004)
+**Task:** TASK-004 — Registry-backed LangChain tool adapters
+**Status:** DONE
 **Previous task:** TASK-003 — Central LangChain model and agent factory (DONE)
-**Next task:** TASK-004 — Registry-backed LangChain tool adapters
-**Implementation authorization:** TASK-003 only; no authorization for TASK-004 yet.
+**Next task:** TASK-005 — Durable tool lifecycle and safe recovery (not authorized)
+**Implementation authorization:** None active; do not start TASK-005 or later tasks.
 
 ## Progress
 
-- Completed TASK-003: added `langchain~=1.7.1` and `langchain-groq~=1.2.1`, provider-neutral config/provider registry/Groq adapter, shared prompt, central `AgentFactory`/`run_agent()` boundary with deterministic fake-model injection, bounded visible streaming, retry/lifecycle handling and redacted metadata-only observability.
-- Legacy `LLMClient`, graph runtime, permissions/approvals, JSONL bridge and OpenTUI remain callable; no runtime cutover and no real HashCode tools exposed in TASK-003.
-- `tests/test_agent_factory.py` (21 tests) passes; focused regression (122 tests) passes; 45-module regression has only the two pre-existing documented failures; packaging subset excluding the known-hanging installed startup test passes (7 tests).
-- TASK-003 acceptance criteria verified and recorded in `tasks/TASK-003.md`.
+- TASK-004 complete: registry-backed `StructuredTool` adapters expose only configured-mode tools, delegate through `ToolExecutionService` to the existing validator/permission/approval/evidence/journal executor, and preserve structured outcomes, correlation IDs, bounded results, duplicate calls, safe-read concurrency and mutation barriers.
+- Factory integration is opt-in via `execution_service`; the TASK-003 no-tool default remains unchanged.
+- TASK-003 remains complete; legacy `LLMClient`, graph runtime, permissions/approvals, JSONL bridge and OpenTUI remain callable; no runtime cutover.
+- Known pre-existing baseline issues remain: two unrelated regression failures and the unverified/hanging installed UI startup packaging test.
 
 ## Handoff
 
-See `tasks/TASK-003.md`. Do not start TASK-004 until explicitly authorized.
+See `tasks/TASK-004.md`. TASK-005 awaits explicit authorization.

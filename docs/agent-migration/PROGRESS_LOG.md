@@ -47,3 +47,18 @@
   - Import/version check: `langchain 1.7.1`, `langchain_groq 1.2.1`; no live Groq call made.
 - Updated `tasks/TASK-003.md`, `TASK_BOARD.md`, `CURRENT_TASK.md`, `DECISIONS.md` (D-008 applied, D-009 implemented, D-010 added) and this log.
 - TASK-003 is `DONE`; TASK-004 awaits explicit authorization. Known limitation: retry middleware restarts a model call after a transient stream failure, so already-forwarded partial chunks are not retracted.
+
+## 2026-12-31 — TASK-004 registry-backed LangChain tool adapters
+
+- Authorization: TASK-004 only. Confirmed TASK-003 is `DONE`; legacy loop/graph/bridge/frontend remain callable; no runtime cutover and no TASK-005 work.
+- Added `ToolExecutionService` and bounded envelope serialization in `runtime/tool_executor.py`; execution still delegates to the existing `execute_tool_call`/`execute_tool_calls` path (including validation, mode/permission checks, approvals, evidence/journaling, timeout and truncation). Added structured cancellation/error envelopes and preserved legacy patch behavior.
+- Added `tool_adapters.py`: registry-schema/metadata `StructuredTool` adapters, mode-filtered offering, and `ToolExecutionMiddleware` that batches pending model tool calls in exact model order with correlation IDs, duplicate-call support, per-turn call limits and bounded `ToolMessage` envelopes. Safe-read concurrency and mutation barriers remain owned by `execute_tool_calls`; malformed input is passed to the executor rather than validated by Pydantic.
+- Integrated optional `execution_service` into `AgentFactory.build_agent`/`run` and module `build_agent`: configured-mode registry tools and ordered middleware are installed only when a service is supplied; TASK-003 no-tool default remains unchanged.
+- Added `tests/test_tool_adapters.py` (20 tests): schema/metadata mapping, mode offering, single/multiple/duplicate calls and IDs, direct adapter delegation, invalid schema/malformed input, unknown/unoffered tools, permissions/approval rejection/allow, boundaries, timeout, cancellation/interrupt, tool failure, truncation, call limits, async invocation, safe-read concurrency/mutation ordering and legacy executor compatibility.
+- Verification outcomes:
+  - `tests.test_tool_adapters`: `Ran 20 tests` — OK (three repeated runs; concurrency test stable).
+  - Focused suite (`test_tool_adapters`, `test_agent_factory`, `test_architecture`, `test_runtime`): `Ran 103 tests in 9.212s` — OK.
+  - Regression excluding `test_packaging` (46 modules): `Ran 762 tests in 87.961s` — FAILED (failures=2, skipped=7), only the same two pre-existing failures from TASK-002/TASK-003; no new failures.
+  - Packaging subset excluding known-hanging installed UI startup test: `Ran 7 tests in 37.413s` — OK; startup test remains unverified per baseline.
+- Updated `tasks/TASK-004.md`, `TASK_BOARD.md`, `CURRENT_TASK.md`, `DECISIONS.md` (D-011) and this log.
+- TASK-004 is `DONE`; TASK-005 awaits explicit authorization. Handoff note: legacy loop repetition/prepare_call guard is not yet ported into the LangChain middleware path.

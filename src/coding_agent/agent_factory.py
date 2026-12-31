@@ -5,9 +5,11 @@ agent loop.  It uses the supported :func:`langchain.agents.create_agent`
 API, keeps provider selection behind :mod:`coding_agent.model_providers`, and
 does not cut over the legacy runtime.
 
-TASK-003 intentionally exposes no real HashCode tools.  Callers/tests may pass
-an explicit test-only tool list, while TASK-004 supplies registry-backed
-adapters that delegate to the trusted runtime executor.
+TASK-003 keeps the factory usable without runtime state: callers may pass an
+explicit test-only tool list.  TASK-004 adds ``execution_service``: when a
+:class:`~coding_agent.runtime.tool_executor.ToolExecutionService` is supplied,
+the factory offers only the active mode's registry-backed adapters and wires
+the ordered tool execution middleware that delegates to the trusted runtime.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from .agent_prompt import build_system_prompt
 from .events import emit_event
 from .model_config import AgentConfig, ModelSettings
 from .model_providers import create_chat_model
+from .tool_adapters import ToolExecutionMiddleware, build_registry_tools
 from .runtime.lifecycle import (
     AGENT_STATUS_ERROR,
     AGENT_STATUS_IDLE,
@@ -617,15 +620,18 @@ class AgentFactory:
         *,
         model: Any | None = None,
         tools: Sequence[Any] | None = None,
+        execution_service: Any | None = None,
         checkpointer: Any = None,
         middleware: Sequence[Any] = (),
         debug: bool = False,
     ) -> Any:
         """Construct a LangChain agent using the supported ``create_agent`` API.
 
-        No HashCode registered tools are exposed here; callers must
-        intentionally pass any tools.  TASK-004 will supply adapters that
-        delegate to the trusted runtime execution pipeline.
+        Without ``execution_service`` no registered HashCode tools are exposed;
+        callers may pass an explicit tool list (for tests or custom tools).
+        With an ``execution_service`` and ``tools=None``, only the configured
+        mode's registry-backed adapters are offered and all calls flow through
+        the trusted runtime execution pipeline and its ordered batch middleware.
         """
         chat_model = self.build_model(model=model)
         system_prompt = build_system_prompt(
@@ -636,10 +642,24 @@ class AgentFactory:
             max_retries=self.config.model.max_retries,
             retry_base_delay=self.config.model.retry_base_delay,
         )
-        combined_middleware = [retry_middleware, *list(middleware or ())]
+        if tools is None and execution_service is not None:
+            combined_tools = build_registry_tools(
+                execution_service, mode=self.config.agent_mode
+            )
+        else:
+            combined_tools = list(tools or ())
+
+        user_middleware = list(middleware or ())
+        has_tool_middleware = any(
+            isinstance(item, ToolExecutionMiddleware) for item in user_middleware
+        )
+        combined_middleware: list[Any] = [retry_middleware]
+        if execution_service is not None and not has_tool_middleware:
+            combined_middleware.append(ToolExecutionMiddleware(execution_service))
+        combined_middleware.extend(user_middleware)
         return _create_agent(
             model=chat_model,
-            tools=list(tools or ()),
+            tools=combined_tools,
             system_prompt=system_prompt,
             middleware=combined_middleware,
             checkpointer=checkpointer,
@@ -653,6 +673,7 @@ class AgentFactory:
         *,
         model: Any | None = None,
         tools: Sequence[Any] | None = None,
+        execution_service: Any | None = None,
         checkpointer: Any = None,
         middleware: Sequence[Any] = (),
         presenter: Any = None,
@@ -666,6 +687,7 @@ class AgentFactory:
         agent = self.build_agent(
             model=model,
             tools=tools,
+            execution_service=execution_service,
             checkpointer=checkpointer,
             middleware=middleware,
             debug=debug,
@@ -688,6 +710,7 @@ def build_agent(
     *,
     model: Any | None = None,
     tools: Sequence[Any] | None = None,
+    execution_service: Any | None = None,
     checkpointer: Any = None,
     middleware: Sequence[Any] = (),
     debug: bool = False,
@@ -702,6 +725,7 @@ def build_agent(
     return AgentFactory(agent_config).build_agent(
         model=model,
         tools=tools,
+        execution_service=execution_service,
         checkpointer=checkpointer,
         middleware=middleware,
         debug=debug,
