@@ -303,11 +303,14 @@ class AgentFactoryDirectAndToolTests(_EventLogTestCase):
         self.assertIn(BASE_SYSTEM_PROMPT, kwargs["system_prompt"])
         self.assertIn("Project preference.", kwargs["system_prompt"])
         self.assertIn("untrusted project content", kwargs["system_prompt"])
-        self.assertEqual(len(kwargs["middleware"]), 1)
+        self.assertEqual(len(kwargs["middleware"]), 2)
         middleware = kwargs["middleware"][0]
         self.assertIsInstance(middleware, RetryObservabilityMiddleware)
         self.assertEqual(middleware.max_retries, 4)
         self.assertEqual(middleware.retry_base_delay, 0.25)
+        from coding_agent.context.middleware import ContextCompactionMiddleware
+
+        self.assertIsInstance(kwargs["middleware"][1], ContextCompactionMiddleware)
 
     def test_streaming_disabled_uses_non_streaming_invoke(self) -> None:
         fake = _StreamingChatModel(

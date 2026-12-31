@@ -78,3 +78,17 @@
   - Architecture guards pass: runtime still has no graph/langgraph imports; `execute_tool_calls` called only from `agent_loop.py`; `create_agent` remains the single graph entry point.
 - Updated `tasks/TASK-005.md`, `TASK_BOARD.md`, `CURRENT_TASK.md`, `DECISIONS.md` (D-012) and this log.
 - TASK-005 is `DONE`; TASK-006 awaits explicit authorization.
+
+## 2026-12-31 — TASK-006 context middleware and compaction
+
+- Authorization: TASK-006 only. Confirmed TASK-003 dependency is `DONE`; preserved the existing untracked partial middleware work and completed it under `src/coding_agent/context/middleware.py` to keep the legacy `runtime/` package free of LangGraph imports.
+- Integrated default `ContextCompactionMiddleware` into `AgentFactory`; caller-supplied instance can override defaults. It runs before every model request and charges the character-estimated message context, system prompt, tool names/descriptions/JSON schemas, and a configurable response reserve (default 1,024 tokens) against the configured hard budget.
+- Reused `compact_messages` and `enforce_context_budget` for grouped turn summaries, valid structured tool-result truncation, explicit markers, private-reasoning removal, and hard deterministic budget enforcement. LangGraph message state is replaced using `RemoveMessage(REMOVE_ALL_MESSAGES)` plus reconstructed messages, avoiding stale checkpoint messages being re-added by the reducer.
+- Preserves message IDs, tool-call IDs/arguments, tool result IDs/names/status, original request and summary, task/error/verification/change/permission/approval facts, and evidence references. Checkpointed compacted message history reconstructs on restart without a parallel store.
+- Added `tests/test_context_middleware.py`; updated factory and architecture tests. Metadata-only context telemetry has no request/result content.
+- Verification:
+  - Initial focused 55-test run: failed 3 tests while default factory middleware and architecture expectations were still being integrated; those expected integration issues were fixed.
+  - Final command: `.venv\Scripts\python.exe -m unittest tests.test_context_middleware tests.test_context_budget tests.test_context tests.test_context_engineering tests.test_agent_factory tests.test_tool_adapters tests.test_architecture`
+  - Result: `Ran 96 tests in 7.287s` — `OK` (exit 0).
+- Known limitation: budget counts use the existing deterministic approximate character estimator, not provider-specific tokenization. The response reserve is configurable. No full suite was run; TASK-002’s unrelated two baseline failures and installed UI startup hang remain recorded.
+- Updated `tasks/TASK-006.md`, `TASK_BOARD.md`, `CURRENT_TASK.md`, `DECISIONS.md` (D-013), and this log. TASK-006 is `DONE`; TASK-007 (thread-scoped short-term memory and session isolation, depends on TASK-006) awaits explicit authorization. Stop here.

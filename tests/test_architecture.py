@@ -84,7 +84,11 @@ class OwnershipBoundaryTests(unittest.TestCase):
         }
         self.assertEqual(
             importers,
-            {"graph/builder.py", "graph/checkpoint_sqlite.py"},
+            {
+                "graph/builder.py",
+                "graph/checkpoint_sqlite.py",
+                "context/middleware.py",
+            },
         )
 
     def test_langgraph_remains_the_workflow_orchestrator(self) -> None:

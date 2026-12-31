@@ -32,6 +32,7 @@ from .events import emit_event
 from .model_config import AgentConfig, ModelSettings
 from .model_providers import create_chat_model
 from .tool_adapters import ToolExecutionMiddleware, build_registry_tools
+from .context.middleware import ContextCompactionMiddleware
 from .runtime.lifecycle import (
     AGENT_STATUS_ERROR,
     AGENT_STATUS_IDLE,
@@ -650,6 +651,16 @@ class AgentFactory:
             combined_tools = list(tools or ())
 
         user_middleware = list(middleware or ())
+        context_middleware = next(
+            (item for item in user_middleware if isinstance(item, ContextCompactionMiddleware)),
+            None,
+        )
+        if context_middleware is None:
+            context_middleware = ContextCompactionMiddleware(
+                system_prompt=system_prompt,
+                tools=combined_tools,
+            )
+            user_middleware.insert(0, context_middleware)
         has_tool_middleware = any(
             isinstance(item, ToolExecutionMiddleware) for item in user_middleware
         )

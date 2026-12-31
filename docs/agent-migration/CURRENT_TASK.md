@@ -1,17 +1,17 @@
 # Current Task
 
-**Task:** TASK-005 — Durable tool lifecycle and safe recovery
+**Task:** TASK-006 — Context middleware and compaction
 **Status:** DONE
 **Previous task:** TASK-004 — Registry-backed LangChain tool adapters (DONE)
-**Next task:** TASK-006 — Context middleware and compaction (not authorized)
-**Implementation authorization:** None active; do not start TASK-006 or later tasks.
+**Next task:** TASK-007 — Thread-scoped short-term memory and session isolation (not authorized)
+**Implementation authorization:** None active; wait for explicit TASK-007 authorization.
 
 ## Progress
 
-- TASK-005 complete: durable `ToolLifecycleLedger` records every tool call's state transitions (requested → authorized → awaiting_approval → running → completed/failed/cancelled/rejected/interrupted). Write-ahead row required before side effects; completed calls never replayed; interrupted calls demand reconciliation; approvals are session-scoped; crash recovery resolves ambiguous states idempotently. `ToolExecutionService` integrates optionally; legacy paths unchanged.
-- TASK-004 remains complete; TASK-003 remains complete; no runtime cutover.
-- Pre-existing baseline issues unchanged: two unrelated regression failures and the unverified/hanging installed UI startup packaging test.
+- TASK-006 complete. Default LangChain pre-model context middleware enforces the deterministic budget, preserves complete tool groups and protected facts, truncates oversized tool results, and reconstructs compacted state from checkpoints.
+- Verification: focused context/factory/tool-adapter/architecture suites ran 96 tests — OK.
+- TASK-005 and earlier remain complete; TASK-007 and later remain unauthorized.
 
 ## Handoff
 
-See `tasks/TASK-005.md`. TASK-006 awaits explicit authorization.
+See `tasks/TASK-006.md` for implementation, verification evidence, limits, and handoff. TASK-007 depends on TASK-006 and awaits explicit authorization.
