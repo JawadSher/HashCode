@@ -1,17 +1,17 @@
 # Task Board
 
-TASK-007 is `DONE`; TASK-006 and earlier tasks are `DONE`; TASK-008 and later tasks are not authorized.
+TASK-008 is `DONE`; TASK-007 and earlier tasks are `DONE`; TASK-009 and later tasks are not authorized.
 
 | ID | Task | Status | Depends on |
 | --- | --- | --- | --- |
 | TASK-001 | Architecture audit and migration plan | DONE | — |
-| TASK-002 | Validate dependency/API compatibility and establish baseline | DONE | TASK-001 |
+| TASK-002 | Validate dependency/API/API compatibility and establish baseline | DONE | TASK-001 |
 | TASK-003 | Central LangChain model and agent factory | DONE | TASK-002 |
 | TASK-004 | Registry-backed LangChain tool adapters | DONE | TASK-003 |
 | TASK-005 | Durable tool lifecycle and safe recovery | DONE | TASK-004 |
 | TASK-006 | Context middleware and compaction | DONE | TASK-003 |
 | TASK-007 | Thread-scoped short-term memory and session isolation | DONE | TASK-006 |
-| TASK-008 | Session metadata and restart/crash recovery | TODO | TASK-005, TASK-007 |
+| TASK-008 | Session metadata and restart/crash recovery | DONE | TASK-005, TASK-007 |
 | TASK-009 | SQLite long-term memory | TODO | TASK-007 |
 | TASK-010 | Backend/OpenTUI integration and protocol parity | TODO | TASK-008, TASK-009 |
 | TASK-011 | Runtime cutover and legacy workflow retirement | TODO | TASK-002–TASK-010 |

@@ -8,7 +8,13 @@ import uuid
 from pathlib import Path
 from typing import Sequence
 
-from .config import AGENT_MODE, PERMISSION_MODE, PERSIST_SESSIONS
+from .config import (
+    AGENT_MODE,
+    GROQ_MODEL,
+    LLM_PROVIDER,
+    PERMISSION_MODE,
+    PERSIST_SESSIONS,
+)
 from .distribution import (
     _is_console_script,
     uninstall,
@@ -21,12 +27,16 @@ from .modes import normalize_mode
 from .paths import session_checkpoint_path
 from .session_service import (
     SessionStoreError,
+    build_session_recovery,
     delete_session,
     list_sessions,
     normalize_session_id,
     prepare_session,
+    record_session_activity,
+    resolve_session_settings,
     session_snapshot,
     task_state_with_session_fields,
+    update_session_metadata,
 )
 from .setup_config import run_setup
 from .state import initial_task_state
@@ -37,7 +47,9 @@ def _normalize_session_id(value: str) -> str:
     return normalize_session_id(value)
 
 
-def create_initial_state() -> dict[str, object]:
+def create_initial_state(
+    *, permission_mode: str | None = None
+) -> dict[str, object]:
     """Create a fresh state for one coding-agent task from model defaults."""
     from .ui.prompts import get_mode, has_mode_override
 
@@ -47,17 +59,25 @@ def create_initial_state() -> dict[str, object]:
             if has_mode_override()
             else normalize_mode(AGENT_MODE)
         ),
-        permission_mode=PERMISSION_MODE,
+        permission_mode=(
+            permission_mode
+            if permission_mode is not None
+            else PERMISSION_MODE
+        ),
     )
 
 
 def _task_state_with_session_fields(
     active_graph: object,
     config: dict[str, dict[str, str]],
+    *,
+    permission_mode: str | None = None,
 ) -> dict[str, object]:
     """Build fresh per-task state carrying session-scoped checkpoint data."""
     return task_state_with_session_fields(
-        active_graph, config, base_state=create_initial_state()
+        active_graph,
+        config,
+        base_state=create_initial_state(permission_mode=permission_mode),
     )
 
 
@@ -254,38 +274,155 @@ def _delete_session(session_id: str) -> int:
     return 0
 
 
+def _recovery_ledger_path() -> Path:
+    """Resolve the default tool lifecycle ledger path (test seam)."""
+    from .runtime.tool_lifecycle import default_ledger_path
+
+    return default_ledger_path()
+
+
+def _model_settings_metadata(model: str, provider: str) -> dict[str, object]:
+    try:
+        from .model_config import ModelSettings
+
+        return ModelSettings.from_environment(
+            provider=provider, model=model
+        ).safe_summary()
+    except Exception:  # noqa: BLE001 - metadata fallback must not block startup
+        return {"provider": provider, "model": model}
+
+
+def _record_cli_session_activity(
+    session: object,
+    store_path: object,
+    thread_id: str,
+    result: object,
+    presenter: object,
+    *,
+    increment_messages: int = 1,
+) -> None:
+    if (
+        not getattr(session, "persist", False)
+        or getattr(session, "metadata", None) is None
+        or store_path is None
+    ):
+        return
+    try:
+        record_session_activity(
+            store_path, thread_id, increment_messages=increment_messages
+        )
+        fields: dict[str, object] = {}
+        agent_mode = _result_value(result, "agent_mode", None)
+        if isinstance(agent_mode, str) and agent_mode.strip():
+            fields["agent_mode"] = agent_mode
+        permission_mode = _result_value(result, "permission_mode", None)
+        if isinstance(permission_mode, str) and permission_mode.strip():
+            fields["permission_mode"] = permission_mode
+        if fields:
+            update_session_metadata(store_path, thread_id, **fields)
+    except SessionStoreError as exc:
+        presenter.command_output(
+            f"Could not update session metadata: {exc}", style="error"
+        )
+
+
 def _run_interactive_agent(
     *,
     session_id: str | None = None,
     new_session: bool = False,
 ) -> int:
     """Run the interactive terminal agent until the developer exits."""
+    from .llm import set_active_model
     from .presentation import get_presenter
+    from .ui import prompts
     from .ui.prompts import get_mode, set_mode
 
     presenter = get_presenter()
-    set_mode(normalize_mode(AGENT_MODE), override=False)
-    presenter.render_header(str(Path.cwd()), get_mode(), centered=True)
-
+    default_mode = normalize_mode(AGENT_MODE)
+    default_permission = str(PERMISSION_MODE or "").strip().lower() or "ask"
+    default_cwd = str(Path.cwd())
+    default_provider = str(LLM_PROVIDER or "groq").strip().lower() or "groq"
+    set_mode(default_mode, override=False)
+    prompts.reset_session_display_metadata()
+    set_active_model(None)
     try:
-        session = prepare_session(
-            session_id=session_id,
-            new_session=new_session,
-            persist_sessions=PERSIST_SESSIONS,
-            store_path=session_checkpoint_path,
-            graph=graph,
-            saver_factory=build_checkpoint_saver,
-            graph_factory=build_graph,
-            new_id_factory=lambda: str(uuid.uuid4()),
+        try:
+            session = prepare_session(
+                session_id=session_id,
+                new_session=new_session,
+                persist_sessions=PERSIST_SESSIONS,
+                store_path=session_checkpoint_path,
+                graph=graph,
+                saver_factory=build_checkpoint_saver,
+                graph_factory=build_graph,
+                new_id_factory=lambda: str(uuid.uuid4()),
+                cwd=default_cwd,
+                model=GROQ_MODEL,
+                provider=default_provider,
+                agent_mode=default_mode,
+                permission_mode=default_permission,
+                model_settings=_model_settings_metadata(
+                    GROQ_MODEL, default_provider
+                ),
+            )
+        except SessionStoreError as exc:
+            presenter.command_output(
+                f"Persistent sessions unavailable: {exc}", style="error"
+            )
+            return 1
+        thread_id = session.thread_id
+        active_graph = session.active_graph
+        config = session.config
+        resolved_store_path = (
+            session_checkpoint_path() if session.persist else None
         )
-    except SessionStoreError as exc:
-        presenter.command_output(
-            f"Persistent sessions unavailable: {exc}", style="error"
+        settings = resolve_session_settings(
+            session.metadata,
+            cwd=default_cwd,
+            model=GROQ_MODEL,
+            provider=default_provider,
+            agent_mode=default_mode,
+            permission_mode=default_permission,
         )
-        return 1
-    thread_id = session.thread_id
-    active_graph = session.active_graph
-    config = session.config
+        if session.persist and session.metadata is not None:
+            set_mode(settings.agent_mode, override=True)
+        prompts.set_session_display_metadata(
+            model=settings.model,
+            provider=settings.provider,
+            permission_mode=settings.permission_mode,
+        )
+        set_active_model(
+            settings.model if settings.provider == "groq" else None
+        )
+        presenter.render_header(
+            settings.cwd or str(Path.cwd()), get_mode(), centered=True
+        )
+        return _run_interactive_agent_session(
+            presenter=presenter,
+            session=session,
+            thread_id=thread_id,
+            active_graph=active_graph,
+            config=config,
+            settings=settings,
+            store_path=resolved_store_path,
+        )
+    finally:
+        set_active_model(None)
+        prompts.reset_session_display_metadata()
+        set_mode(default_mode, override=False)
+
+
+def _run_interactive_agent_session(
+    *,
+    presenter: object,
+    session: object,
+    thread_id: str,
+    active_graph: object,
+    config: dict[str, dict[str, str]],
+    settings: object,
+    store_path: object,
+) -> int:
+    """Interactive loop body after one session has been prepared/restored."""
     if session.persist:
         if session.existing_session:
             presenter.command_output(f"Resuming session {thread_id}.", style="muted")
@@ -296,28 +433,50 @@ def _run_interactive_agent(
             )
 
     set_session_id(thread_id)
+    permission_mode = str(settings.permission_mode)
     if session.persist:
         try:
-            snapshot = session_snapshot(active_graph, config)
+            recovery = build_session_recovery(
+                active_graph,
+                config,
+                session_id=thread_id,
+                ledger_path=_recovery_ledger_path(),
+            )
         except SessionStoreError as exc:
             presenter.command_output(
                 f"Could not inspect session state: {exc}", style="error"
             )
             return 1
-        if snapshot.next_nodes:
+        if recovery.needs_user_action:
+            presenter.command_output(
+                "Session cannot be resumed safely. "
+                + recovery.blocker_message(),
+                style="error",
+            )
+            return 1
+        if recovery.has_interrupted_task:
             emit_event(
                 "session_resume",
                 session_id=thread_id,
-                next_nodes=list(snapshot.next_nodes),
+                next_nodes=list(recovery.next_nodes),
             )
             presenter.command_output(
-                f"Resuming interrupted task ({', '.join(snapshot.next_nodes)}).",
+                f"Resuming interrupted task ({', '.join(recovery.next_nodes)}).",
                 style="muted",
             )
             set_session_id(thread_id)
             result = active_graph.invoke(None, config=config)
             set_session_id(thread_id)
-            if _report_cli_task_result(result):
+            exited = _report_cli_task_result(result)
+            _record_cli_session_activity(
+                session,
+                store_path,
+                thread_id,
+                result,
+                presenter,
+                increment_messages=0 if exited else 1,
+            )
+            if exited:
                 return 0
 
     while True:
@@ -325,15 +484,27 @@ def _run_interactive_agent(
         # for every task so events from different tasks stay distinguishable.
         set_session_id(thread_id)
         try:
-            task_state = _task_state_with_session_fields(active_graph, config)
+            task_state = _task_state_with_session_fields(
+                active_graph, config, permission_mode=permission_mode
+            )
         except SessionStoreError as exc:
             presenter.command_output(
                 f"Could not read session state: {exc}", style="error"
             )
             return 1
+        task_state["permission_mode"] = permission_mode
         result = active_graph.invoke(task_state, config=config)
         set_session_id(thread_id)
-        if _report_cli_task_result(result):
+        exited = _report_cli_task_result(result)
+        _record_cli_session_activity(
+            session,
+            store_path,
+            thread_id,
+            result,
+            presenter,
+            increment_messages=0 if exited else 1,
+        )
+        if exited:
             break
     return 0
 

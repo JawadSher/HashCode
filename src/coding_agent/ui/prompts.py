@@ -83,6 +83,11 @@ def _create_prompt_input():
 _session = None
 _mode = "build"
 _mode_overridden = False
+# Optional per-session metadata shown in the composer; ``None`` keeps the
+# process configuration defaults.
+_runtime_model: str | None = None
+_runtime_provider: str | None = None
+_runtime_permission: str | None = None
 _palette_draft: tuple[str, int] | None = None
 _EMPTY_LABELS = {"", "›"}
 
@@ -140,9 +145,23 @@ def _clip_fragments(fragments, width: int):
 def _metadata_line(width: int):
     """Build the model/agent row shown inside the bottom of the composer."""
     mode_label = str(_mode).capitalize()
-    model = str(GROQ_MODEL or "")
-    provider = "  Groq"
-    permission = str(PERMISSION_MODE or "").strip().lower()
+    model = str(
+        _runtime_model if _runtime_model is not None else (GROQ_MODEL or "")
+    )
+    provider_name = str(
+        _runtime_provider if _runtime_provider is not None else "groq"
+    ).strip()
+    provider_label = (
+        provider_name[:1].upper() + provider_name[1:].lower()
+        if provider_name
+        else "Groq"
+    )
+    provider = f"  {provider_label}"
+    permission = str(
+        _runtime_permission
+        if _runtime_permission is not None
+        else (PERMISSION_MODE or "")
+    ).strip().lower()
     separator = "  ·  "
     prefix_width = 3 + len(mode_label) + len(separator)
 
@@ -570,6 +589,24 @@ def get_mode() -> str:
 
 def has_mode_override() -> bool:
     return _mode_overridden
+
+
+def set_session_display_metadata(
+    *,
+    model: str | None = None,
+    provider: str | None = None,
+    permission_mode: str | None = None,
+) -> None:
+    """Set session-restored model/provider/permission values for the composer."""
+    global _runtime_model, _runtime_provider, _runtime_permission
+    _runtime_model = model
+    _runtime_provider = provider
+    _runtime_permission = permission_mode
+
+
+def reset_session_display_metadata() -> None:
+    """Return the composer metadata to process configuration defaults."""
+    set_session_display_metadata()
 
 
 def _plain_input(message: str) -> str:

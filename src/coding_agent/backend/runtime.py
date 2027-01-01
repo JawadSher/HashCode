@@ -261,10 +261,29 @@ def _run_backend_inner(
     diagnostics: Callable[[str], None],
     options: BackendOptions | None,
 ) -> int:
-    from ..config import AGENT_MODE, GROQ_MODEL, PERSIST_SESSIONS
+    from .. import config as _config
     from ..events import set_session_id
+    from ..llm import set_active_model
     from ..modes import normalize_mode
-    from ..session_service import SessionStoreError, prepare_session
+    from ..session_service import (
+        SessionStoreError,
+        prepare_session,
+        resolve_session_settings,
+    )
+    from ..ui import prompts as _prompts
+
+    default_mode = normalize_mode(getattr(_config, "AGENT_MODE", "build"))
+    default_permission = str(
+        getattr(_config, "PERMISSION_MODE", "ask") or "ask"
+    ).strip().lower()
+    default_model = str(getattr(_config, "GROQ_MODEL", "") or "")
+    default_provider = str(
+        getattr(_config, "LLM_PROVIDER", "groq") or "groq"
+    ).strip().lower()
+    default_cwd = _cwd_text()
+    _prompts.set_mode(default_mode, override=False)
+    _prompts.reset_session_display_metadata()
+    set_active_model(None)
 
     opts = options if options is not None else BackendOptions()
     writer = JsonlWriter(protocol, diagnostics=diagnostics)
@@ -284,12 +303,20 @@ def _run_backend_inner(
         session = prepare_session(
             session_id=opts.session_id,
             new_session=opts.new_session,
-            persist_sessions=bool(opts.persist_sessions or PERSIST_SESSIONS),
+            persist_sessions=bool(
+                opts.persist_sessions or getattr(_config, "PERSIST_SESSIONS", False)
+            ),
             store_path=store_path_factory,
             graph=opts.graph if opts.graph is not None else _default_graph(),
             saver_factory=_build_saver,
             graph_factory=_build_graph,
             new_id_factory=lambda: str(uuid.uuid4()),
+            cwd=default_cwd,
+            model=default_model,
+            provider=default_provider,
+            agent_mode=default_mode,
+            permission_mode=default_permission,
+            model_settings=_model_settings_metadata(default_model, default_provider),
         )
     except (SessionStoreError, ValueError) as exc:
         adapter.render_error(f"Persistent sessions unavailable: {exc}")
@@ -299,19 +326,36 @@ def _run_backend_inner(
     thread_id = session.thread_id
     active_graph = session.active_graph
     config = session.config
+    settings = resolve_session_settings(
+        session.metadata,
+        cwd=default_cwd,
+        model=default_model,
+        provider=default_provider,
+        agent_mode=default_mode,
+        permission_mode=default_permission,
+    )
+    active_store_path = store_path_factory()
     runtime._session_handler = _make_session_handler(
         adapter,
-        store_path=store_path_factory(),
+        store_path=active_store_path,
         active_session_id=thread_id,
     )
-    mode = normalize_mode(AGENT_MODE)
+    mode = settings.agent_mode
+    permission_mode = settings.permission_mode
+    _prompts.set_mode(mode, override=True)
+    _prompts.set_session_display_metadata(
+        model=settings.model,
+        provider=settings.provider,
+        permission_mode=permission_mode,
+    )
+    set_active_model(settings.model if settings.provider == "groq" else None)
     set_session_id(thread_id)
 
     adapter.emit_hello(
         session_id=thread_id,
-        cwd=_cwd_text(),
-        model=GROQ_MODEL,
-        provider="groq",
+        cwd=settings.cwd or _cwd_text(),
+        model=settings.model,
+        provider=settings.provider,
         mode=mode,
         theme=_theme_name(),
         themes=_theme_names(),
@@ -320,7 +364,17 @@ def _run_backend_inner(
     adapter.set_agent_status("idle")
 
     worker = runtime.start_worker(
-        _make_worker(adapter, runtime, active_graph, config, thread_id, mode=mode, session=session)
+        _make_worker(
+            adapter,
+            runtime,
+            active_graph,
+            config,
+            thread_id,
+            mode=mode,
+            permission_mode=permission_mode,
+            session=session,
+            store_path=active_store_path,
+        )
     )
     reader = threading.Thread(
         target=runtime.read_loop, name="hashcode-backend-reader", daemon=True
@@ -332,6 +386,9 @@ def _run_backend_inner(
         worker.join()
     finally:
         _remove_llm_patch(llm_patch_token)
+        set_active_model(None)
+        _prompts.reset_session_display_metadata()
+        _prompts.set_mode(default_mode, override=False)
         runtime.shutdown("Backend exit.")
         writer.close()
     return 0
@@ -345,7 +402,9 @@ def _make_worker(
     thread_id: str,
     *,
     mode: str,
+    permission_mode: str,
     session: Any,
+    store_path: Any = None,
 ) -> Callable[[], None]:
     """Build the graph-loop worker bound to the adapter as presenter."""
 
@@ -354,10 +413,35 @@ def _make_worker(
 
         with presenter_scope(adapter):
             if session.persist:
-                _resume_interrupted(adapter, active_graph, config, thread_id)
-            _graph_loop(adapter, runtime, active_graph, config, thread_id, mode=mode)
+                if not _resume_interrupted(
+                    adapter,
+                    active_graph,
+                    config,
+                    thread_id,
+                    session=session,
+                    store_path=store_path,
+                ):
+                    return
+            _graph_loop(
+                adapter,
+                runtime,
+                active_graph,
+                config,
+                thread_id,
+                mode=mode,
+                permission_mode=permission_mode,
+                session=session,
+                store_path=store_path,
+            )
 
     return worker
+
+
+def _recovery_ledger_path() -> Any:
+    """Resolve the default tool lifecycle ledger path (test seam)."""
+    from ..runtime.tool_lifecycle import default_ledger_path
+
+    return default_ledger_path()
 
 
 def _resume_interrupted(
@@ -365,29 +449,51 @@ def _resume_interrupted(
     active_graph: Any,
     config: dict[str, Any],
     thread_id: str,
-) -> None:
-    """Resume an interrupted persisted session, mirroring the CLI."""
+    *,
+    session: Any = None,
+    store_path: Any = None,
+) -> bool:
+    """Resume an interrupted persisted session; False when blocked/finished."""
     from ..events import emit_event, set_session_id
-    from ..session_service import SessionStoreError, session_snapshot
+    from ..session_service import SessionStoreError, build_session_recovery
 
     try:
-        snapshot = session_snapshot(active_graph, config)
+        recovery = build_session_recovery(
+            active_graph,
+            config,
+            session_id=thread_id,
+            ledger_path=_recovery_ledger_path(),
+        )
     except SessionStoreError as exc:
         adapter.render_error(f"Could not inspect session state: {exc}")
-        return
-    if not snapshot.next_nodes:
-        return
+        return False
+    if recovery.needs_user_action:
+        adapter.render_error(
+            "Session cannot be resumed safely. " + recovery.blocker_message()
+        )
+        return False
+    if not recovery.has_interrupted_task:
+        return True
     set_session_id(thread_id)
     emit_event(
         "session_resume",
         session_id=thread_id,
-        next_nodes=list(snapshot.next_nodes),
+        next_nodes=list(recovery.next_nodes),
     )
     result = active_graph.invoke(None, config=config)
     set_session_id(thread_id)
-    if _result_value(result, "execution_status", "") == "exited":
-        return
-    _complete_turn(adapter, result, thread_id)
+    exited = _result_value(result, "execution_status", "") == "exited"
+    if not exited:
+        _complete_turn(adapter, result, thread_id)
+    _persist_session_activity(
+        adapter,
+        session,
+        store_path,
+        thread_id,
+        result,
+        increment_messages=0 if exited else 1,
+    )
+    return not exited
 
 
 def _graph_loop(
@@ -398,6 +504,9 @@ def _graph_loop(
     thread_id: str,
     *,
     mode: str,
+    permission_mode: str = "ask",
+    session: Any = None,
+    store_path: Any = None,
 ) -> None:
     """Run graph invocations until exit, EOF, or frontend shutdown.
 
@@ -415,15 +524,24 @@ def _graph_loop(
             task_state = task_state_with_session_fields(
                 active_graph,
                 config,
-                base_state=_initial_state(mode),
+                base_state=_initial_state(mode, permission_mode),
             )
         except SessionStoreError as exc:
             adapter.render_error(f"Could not read session state: {exc}")
             return
+        task_state["permission_mode"] = permission_mode
         result = active_graph.invoke(task_state, config=config)
         set_session_id(thread_id)
         execution_status = _result_value(result, "execution_status", "")
         if execution_status == "exited":
+            _persist_session_activity(
+                adapter,
+                session,
+                store_path,
+                thread_id,
+                result,
+                increment_messages=0,
+            )
             return
         emit_event(
             "final_completion",
@@ -434,6 +552,13 @@ def _graph_loop(
             deleted_paths=_result_value(result, "deleted_paths", []),
         )
         _complete_turn(adapter, result, thread_id)
+        _persist_session_activity(
+            adapter,
+            session,
+            store_path,
+            thread_id,
+            result,
+        )
 
 
 def _complete_turn(
@@ -459,11 +584,69 @@ def _result_value(result: object, key: str, default: object = None) -> object:
     return getattr(result, key, default)
 
 
-def _initial_state(mode: str) -> dict[str, Any]:
-    from ..config import PERMISSION_MODE
+def _initial_state(mode: str, permission_mode: str | None = None) -> dict[str, Any]:
+    from .. import config as _config
     from ..state import initial_task_state
 
-    return initial_task_state(agent_mode=mode, permission_mode=PERMISSION_MODE)
+    resolved_permission = (
+        permission_mode
+        if permission_mode is not None
+        else getattr(_config, "PERMISSION_MODE", "ask")
+    )
+    return initial_task_state(
+        agent_mode=mode, permission_mode=resolved_permission
+    )
+
+
+def _persist_session_activity(
+    adapter: JsonlPresentation,
+    session: Any,
+    store_path: Any,
+    thread_id: str,
+    result: Any,
+    *,
+    increment_messages: int = 1,
+) -> None:
+    """Record completed-turn metadata updates for persisted sessions."""
+    if (
+        session is None
+        or not getattr(session, "persist", False)
+        or getattr(session, "metadata", None) is None
+        or store_path is None
+    ):
+        return
+    from ..session_service import (
+        SessionStoreError,
+        record_session_activity,
+        update_session_metadata,
+    )
+
+    try:
+        record_session_activity(
+            store_path, thread_id, increment_messages=increment_messages
+        )
+        fields: dict[str, Any] = {}
+        agent_mode = _result_value(result, "agent_mode", None)
+        if isinstance(agent_mode, str) and agent_mode.strip():
+            fields["agent_mode"] = agent_mode
+        permission_mode = _result_value(result, "permission_mode", None)
+        if isinstance(permission_mode, str) and permission_mode.strip():
+            fields["permission_mode"] = permission_mode
+        if fields:
+            update_session_metadata(store_path, thread_id, **fields)
+    except SessionStoreError as exc:
+        adapter.render_error(f"Could not update session metadata: {exc}")
+
+
+def _model_settings_metadata(model: str, provider: str) -> dict[str, Any]:
+    try:
+        from ..model_config import ModelSettings
+
+        return ModelSettings.from_environment(
+            provider=provider, model=model
+        ).safe_summary()
+    except Exception:  # noqa: BLE001 - metadata fallback must not block startup
+        return {"provider": provider, "model": model}
 
 
 def _theme_names() -> list[str]:
@@ -534,10 +717,10 @@ def _make_session_handler(
                     summaries.append(SessionSummary(active_session_id))
                 adapter.emit_session_list(
                     [
-                        {
-                            "id": summary.session_id,
-                            "active": summary.session_id == active_session_id,
-                        }
+                        _session_list_entry(
+                            summary,
+                            active=summary.session_id == active_session_id,
+                        )
                         for summary in summaries
                     ],
                     correlation_id=correlation_id,
@@ -570,6 +753,24 @@ def _make_session_handler(
             adapter.render_error(f"Session operation failed: {exc}")
 
     return handle
+
+
+def _session_list_entry(summary: Any, *, active: bool) -> dict[str, Any]:
+    """Emit optional metadata fields only when present for v1 compatibility."""
+    entry: dict[str, Any] = {"id": summary.session_id, "active": active}
+    title = getattr(summary, "title", None)
+    if title is not None:
+        entry["title"] = title
+    cwd = getattr(summary, "cwd", None)
+    if cwd is not None:
+        entry["cwd"] = cwd
+    updated_at = getattr(summary, "updated_at", None)
+    if updated_at is not None:
+        entry["updatedAt"] = updated_at
+    message_count = getattr(summary, "message_count", None)
+    if message_count is not None:
+        entry["messageCount"] = message_count
+    return entry
 
 
 def _default_graph() -> Any:

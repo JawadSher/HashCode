@@ -12,6 +12,21 @@ from .events import emit_event
 from .tool_calls import normalize_raw_arguments, parse_tool_arguments
 from .tools.registry import ToolRegistry, validate_schema_arguments
 
+# Session-restored model override for the legacy Groq client. ``None`` keeps
+# the configured default so non-session callers behave exactly as before.
+_active_model: str | None = None
+
+
+def set_active_model(model: str | None) -> None:
+    """Override the model used by new ``LLMClient`` instances without an argument."""
+    global _active_model
+    text = str(model).strip() if model is not None else ""
+    _active_model = text or None
+
+
+def get_active_model() -> str | None:
+    return _active_model
+
 
 def _emit_retry_metadata(event_type: str, **fields: Any) -> None:
     """Record retry metadata without ever interrupting the LLM call path."""
@@ -118,9 +133,13 @@ def _is_transient(exc: Exception) -> bool:
 class LLMClient:
     """Thin wrapper around the Groq client for chat completions."""
 
-    def __init__(self, api_key: str | None = None, model: str = GROQ_MODEL) -> None:
+    def __init__(
+        self, api_key: str | None = None, model: str | None = None
+    ) -> None:
         if api_key is None:
             api_key = GROQ_API_KEY
+        if model is None:
+            model = _active_model or GROQ_MODEL
         if not api_key:
             raise ValueError(
                 "GROQ_API_KEY is not configured. Run 'hashcode setup' "

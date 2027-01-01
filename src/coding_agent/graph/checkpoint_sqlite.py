@@ -33,6 +33,17 @@ from langgraph.checkpoint.base import (
     get_checkpoint_metadata,
 )
 
+from ..session_metadata import (
+    SessionMetadata,
+    SessionMetadataError,
+    delete_metadata,
+    ensure_session_schema,
+    fetch_metadata,
+    list_metadata,
+    sqlite_timeout,
+    upsert_metadata,
+)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS checkpoints (
     thread_id TEXT NOT NULL,
@@ -65,25 +76,39 @@ CREATE TABLE IF NOT EXISTS writes (
 class SQLiteCheckpointSaver(BaseCheckpointSaver[str]):
     """Persist LangGraph checkpoints and pending writes in one SQLite file."""
 
-    def __init__(self, path: str | Path, *, serde: Any | None = None) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        serde: Any | None = None,
+        timeout: float | None = None,
+    ) -> None:
         super().__init__(serde=serde)
         self.path = Path(path).expanduser()
+        self.timeout = float(
+            sqlite_timeout() if timeout is None else timeout
+        )
+        if self.timeout <= 0:
+            raise ValueError("timeout must be positive")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self._db() as conn:
+                # Validate/version the metadata schema before creating anything
+                # so a store written by a newer schema is rejected untouched.
+                ensure_session_schema(conn)
                 conn.executescript(_SCHEMA)
             try:
                 os.chmod(self.path, 0o600)
             except OSError:
                 pass
-        except (OSError, sqlite3.Error) as exc:
+        except (OSError, sqlite3.Error, SessionMetadataError) as exc:
             raise OSError(
                 f"Could not open persistent session store {self.path}: {exc}"
             ) from exc
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.path), timeout=30.0)
+        conn = sqlite3.connect(str(self.path), timeout=self.timeout)
         conn.row_factory = sqlite3.Row
         try:
             with conn:
@@ -348,15 +373,71 @@ class SQLiteCheckpointSaver(BaseCheckpointSaver[str]):
                     ),
                 )
 
-    def delete_thread(self, thread_id: str) -> None:
+    # --- session metadata (TASK-008) ---
+
+    def get_session_metadata(self, session_id: str) -> SessionMetadata | None:
         with self._db() as conn:
-            conn.execute("DELETE FROM writes WHERE thread_id = ?", (thread_id,))
-            conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
+            return fetch_metadata(conn, session_id)
+
+    def list_session_metadata(
+        self, session_ids: Sequence[str] | None = None
+    ) -> list[SessionMetadata]:
+        with self._db() as conn:
+            return list_metadata(
+                conn,
+                session_ids=tuple(session_ids) if session_ids is not None else None,
+            )
+
+    def update_session_metadata(
+        self, session_id: str, **fields: Any
+    ) -> SessionMetadata:
+        with self._db() as conn:
+            return upsert_metadata(conn, session_id, **fields)
+
+    def delete_session_metadata(self, session_id: str) -> bool:
+        with self._db() as conn:
+            return delete_metadata(conn, session_id)
+
+    def delete_session(self, thread_id: str) -> bool:
+        """Delete one thread's checkpoints, pending writes and metadata together."""
+        with self._db() as conn:
+            metadata_deleted = delete_metadata(conn, thread_id)
+            writes = conn.execute(
+                "DELETE FROM writes WHERE thread_id = ?", (thread_id,)
+            )
+            checkpoints = conn.execute(
+                "DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,)
+            )
+            return bool(
+                metadata_deleted
+                or writes.rowcount > 0
+                or checkpoints.rowcount > 0
+            )
+
+    def delete_thread(self, thread_id: str) -> None:
+        self.delete_session(thread_id)
 
     def has_thread(self, thread_id: str) -> bool:
         with self._db() as conn:
             row = conn.execute(
                 "SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        return row is not None
+
+    def has_session(self, thread_id: str) -> bool:
+        """Return whether the thread has checkpoints or session metadata."""
+        with self._db() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1
+                """,
+                (thread_id,),
+            ).fetchone()
+            if row is not None:
+                return True
+            row = conn.execute(
+                "SELECT 1 FROM session_metadata WHERE session_id = ? LIMIT 1",
                 (thread_id,),
             ).fetchone()
         return row is not None
@@ -367,6 +448,25 @@ class SQLiteCheckpointSaver(BaseCheckpointSaver[str]):
                 "SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id"
             ).fetchall()
         return [str(row["thread_id"]) for row in rows]
+
+    def list_session_ids(self) -> list[str]:
+        """Return checkpoint thread IDs plus metadata-only session IDs."""
+        with self._db() as conn:
+            checkpoint_rows = conn.execute(
+                "SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id"
+            ).fetchall()
+            metadata_rows = conn.execute(
+                f"SELECT session_id FROM session_metadata ORDER BY updated_at DESC, session_id"
+            ).fetchall()
+        checkpoint_ids = [str(row["thread_id"]) for row in checkpoint_rows]
+        seen = set(checkpoint_ids)
+        ordered = list(checkpoint_ids)
+        for row in metadata_rows:
+            session_id = str(row["session_id"])
+            if session_id not in seen:
+                seen.add(session_id)
+                ordered.append(session_id)
+        return ordered
 
     def get_next_version(self, current: str | None, channel: None) -> str:
         if current is None:

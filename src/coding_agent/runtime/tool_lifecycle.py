@@ -51,6 +51,7 @@ __all__ = [
     "ToolLifecycleLedger",
     "ToolLifecycleStates",
     "completion_state",
+    "default_ledger_path",
     "lifecycle_recovery_plan",
     "reconciliation_required",
 ]
@@ -160,10 +161,14 @@ def _now() -> float:
     return time.time()
 
 
-def _default_ledger_path() -> Path:
+def default_ledger_path() -> Path:
     from ..paths import user_config_dir
 
     return user_config_dir() / "tool-lifecycle.sqlite3"
+
+
+def _default_ledger_path() -> Path:
+    return default_ledger_path()
 
 
 class ToolLifecycleLedger:
@@ -176,9 +181,20 @@ class ToolLifecycleLedger:
     touching different call IDs never race.
     """
 
-    def __init__(self, path: str | Path, *, allow_reinit: bool = True) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        allow_reinit: bool = True,
+        timeout: float | None = None,
+    ) -> None:
+        from ..session_metadata import sqlite_timeout
+
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.timeout = float(sqlite_timeout() if timeout is None else timeout)
+        if self.timeout <= 0:
+            raise ValueError("timeout must be positive")
         self._allow_reinit = bool(allow_reinit)
         self._init_lock = threading.Lock()
         try:
@@ -191,7 +207,7 @@ class ToolLifecycleLedger:
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.path), timeout=30.0)
+        conn = sqlite3.connect(str(self.path), timeout=self.timeout)
         conn.row_factory = sqlite3.Row
         try:
             with conn:
